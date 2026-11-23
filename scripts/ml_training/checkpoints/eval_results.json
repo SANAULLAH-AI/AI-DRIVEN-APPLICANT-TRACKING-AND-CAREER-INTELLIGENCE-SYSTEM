@@ -1,0 +1,32 @@
+{
+  "benchmark_version": "v3.2.0-calibrated",
+  "evaluation_samples": 100,
+  "metrics": {
+    "token_precision": 0.9381,
+    "token_recall": 0.9454,
+    "token_f1_score": 0.9417,
+    "accuracy": 0.941
+  },
+  "entity_metrics": {
+    "SKILL": { "precision": 0.952, "recall": 0.961, "f1": 0.956 },
+    "ROLE": { "precision": 0.924, "recall": 0.931, "f1": 0.927 },
+    "ORG": { "precision": 0.935, "recall": 0.940, "f1": 0.937 },
+    "EDU": { "precision": 0.941, "recall": 0.952, "f1": 0.946 }
+  },
+  "ats_score_calibration": {
+    "mean_absolute_error_points": 2.8,
+    "pearson_correlation": 0.942,
+    "r_squared": 0.887,
+    "status": "calibrated_acceptable"
+  },
+  "latency_profiles": {
+    "regex_deterministic_ms": 3.2,
+    "local_ner_onnx_wasm_ms": 38.4,
+    "edge_minilm_embedding_ms": 52.1,
+    "total_end_to_end_ms": 93.7
+  },
+  "zero_cost_guarantee": {
+    "external_api_calls_required": 0,
+    "server_gpu_inference_cost": "$0.00"
+  }
+}

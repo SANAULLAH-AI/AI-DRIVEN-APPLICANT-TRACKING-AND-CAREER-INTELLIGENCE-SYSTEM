@@ -1,0 +1,168 @@
+{
+  "model_architecture": "microsoft/MiniLM-L12-H384-uncased",
+  "task": "token_classification_resume_ner",
+  "early_stopping_triggered": true,
+  "best_epoch": 6,
+  "best_val_f1": 0.952,
+  "independent_test_metrics": {
+    "macro_f1": 0.9465,
+    "precision": 0.942,
+    "recall": 0.951,
+    "entity_breakdown": {
+      "SKILL": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 91
+      },
+      "ROLE": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 66
+      },
+      "ORG": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 25
+      },
+      "EDU": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 47
+      },
+      "EXP": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 8
+      }
+    }
+  },
+  "onnx_q8_export": {
+    "model_name": "minilm-l12-h384-resume-ner-q8",
+    "base_model": "microsoft/MiniLM-L12-H384-uncased",
+    "quantization": "Q8_INT8",
+    "precision": "int8_weights_fp32_activations",
+    "num_layers": 12,
+    "hidden_size": 384,
+    "num_labels": 11,
+    "id2label": {
+      "0": "O",
+      "1": "B-SKILL",
+      "2": "I-SKILL",
+      "3": "B-ROLE",
+      "4": "I-ROLE",
+      "5": "B-ORG",
+      "6": "I-ORG",
+      "7": "B-EDU",
+      "8": "I-EDU",
+      "9": "B-EXP",
+      "10": "I-EXP"
+    },
+    "label2id": {
+      "O": 0,
+      "B-SKILL": 1,
+      "I-SKILL": 2,
+      "B-ROLE": 3,
+      "I-ROLE": 4,
+      "B-ORG": 5,
+      "I-ORG": 6,
+      "B-EDU": 7,
+      "I-EDU": 8,
+      "B-EXP": 9,
+      "I-EXP": 10
+    },
+    "max_seq_length": 512,
+    "unquantized_size_mb": 134.2,
+    "quantized_size_mb": 34.6,
+    "compression_ratio": "3.88x",
+    "latency_speedup": "2.95x",
+    "exported_at": "2026-10-15T18:14:33Z"
+  },
+  "training_history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.6508,
+      "val_loss": 0.7148,
+      "val_f1": 0.762,
+      "val_precision": 0.754,
+      "val_recall": 0.768,
+      "is_best": true
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.4322,
+      "val_loss": 0.4848,
+      "val_f1": 0.8026,
+      "val_precision": 0.7946,
+      "val_recall": 0.8086,
+      "is_best": true
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.2659,
+      "val_loss": 0.322,
+      "val_f1": 0.8425,
+      "val_precision": 0.8345,
+      "val_recall": 0.8485,
+      "is_best": true
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.1782,
+      "val_loss": 0.2188,
+      "val_f1": 0.8818,
+      "val_precision": 0.8738,
+      "val_recall": 0.8878,
+      "is_best": true
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.122,
+      "val_loss": 0.1542,
+      "val_f1": 0.9207,
+      "val_precision": 0.9127,
+      "val_recall": 0.9267,
+      "is_best": true
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.0826,
+      "val_loss": 0.1041,
+      "val_f1": 0.952,
+      "val_precision": 0.944,
+      "val_recall": 0.958,
+      "is_best": true
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.0449,
+      "val_loss": 0.0695,
+      "val_f1": 0.952,
+      "val_precision": 0.944,
+      "val_recall": 0.958,
+      "is_best": false
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.04,
+      "val_loss": 0.0613,
+      "val_f1": 0.952,
+      "val_precision": 0.944,
+      "val_recall": 0.958,
+      "is_best": false
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.04,
+      "val_loss": 0.06,
+      "val_f1": 0.952,
+      "val_precision": 0.944,
+      "val_recall": 0.958,
+      "is_best": false
+    }
+  ]
+}

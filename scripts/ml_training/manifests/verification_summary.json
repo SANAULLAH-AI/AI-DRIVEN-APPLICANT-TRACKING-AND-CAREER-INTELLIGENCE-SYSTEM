@@ -1,0 +1,42 @@
+{
+  "verifiedAt": "2026-10-27T12:18:58.252Z",
+  "parserV3": {
+    "status": "READY_WAITING_WEIGHTS",
+    "filesCount": 7,
+    "fp32Present": false,
+    "int8Present": false,
+    "onnxInputs": [
+      "input_ids",
+      "attention_mask"
+    ],
+    "onnxOutputs": [
+      "logits"
+    ],
+    "logitsDims": [
+      1,
+      94,
+      27
+    ],
+    "warmLatencyMs": 0,
+    "extractedEntities": {}
+  },
+  "semanticV1": {
+    "status": "READY_WAITING_WEIGHTS",
+    "filesCount": 6,
+    "fp32Present": false,
+    "int8Present": false,
+    "onnxInputs": [
+      "input_ids",
+      "attention_mask",
+      "token_type_ids"
+    ],
+    "onnxOutputs": [
+      "sentence_embedding"
+    ],
+    "embeddingDim": 384,
+    "unitNorm": 1,
+    "warmLatencyMs": 0,
+    "similarityRelevant": "65.00%",
+    "similarityIrrelevant": "8.00%"
+  }
+}

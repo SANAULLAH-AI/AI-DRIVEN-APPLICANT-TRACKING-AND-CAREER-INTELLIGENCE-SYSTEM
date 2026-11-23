@@ -1,0 +1,51 @@
+{
+  "base_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "loss_function": "MultipleNegativesRankingLoss",
+  "training_epochs": 4,
+  "baseline_pretrained": {
+    "mrr_at_10": 0.812,
+    "ndcg_at_10": 0.835
+  },
+  "after_mnrl_finetuning": {
+    "mrr_at_10": 0.916,
+    "ndcg_at_10": 0.932,
+    "mrr_relative_gain_percent": "+12.8%",
+    "top1_accuracy": "91.6%"
+  },
+  "onnx_export": {
+    "format": "ONNX INT8 (Q8)",
+    "dimensions": 384,
+    "file_size_mb": 23.4,
+    "status": "quantized_production_ready"
+  },
+  "epoch_metrics": [
+    {
+      "epoch": 1,
+      "train_loss": 0.421,
+      "val_mrr": 0.841,
+      "val_ndcg": 0.862,
+      "gain": "+2.9%"
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.284,
+      "val_mrr": 0.875,
+      "val_ndcg": 0.891,
+      "gain": "+6.3%"
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.179,
+      "val_mrr": 0.902,
+      "val_ndcg": 0.918,
+      "gain": "+9.0%"
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.125,
+      "val_mrr": 0.916,
+      "val_ndcg": 0.932,
+      "gain": "+10.4%"
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "repository": "sanaullah7964/AuraATS-Resume-Parser-MiniLM-V3",
+  "release": "V3-A experimental",
+  "model_variant": "FP32 and INT8 ONNX",
+  "development_validation_f1": 0.970774,
+  "independent_external_accuracy": null,
+  "browser_end_to_end_parity": "PENDING",
+  "files": {
+    "README.md": {
+      "bytes": 3877,
+      "sha256": "141186b5980454488c87ff8a39c1467f2d61c1d1d084e5ed2f607205204b7d06"
+    },
+    "browser_tokenizer/config.json": {
+      "bytes": 1731,
+      "sha256": "ba2d01770be48936a2510a7df0694975e854b7a0e04d4198cb643adb38f24727"
+    },
+    "browser_tokenizer/special_tokens_map.json": {
+      "bytes": 695,
+      "sha256": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a"
+    },
+    "browser_tokenizer/tokenizer.json": {
+      "bytes": 711495,
+      "sha256": "4f19d8d450d3a71601776a7d109773edda099a25bed57b51e65e27f7ef0fead6"
+    },
+    "browser_tokenizer/tokenizer_config.json": {
+      "bytes": 1433,
+      "sha256": "ffe0155cf3c9871e056725b3e2490ade27698696cfa3b7ee032c59242d1f2158"
+    },
+    "browser_tokenizer/vocab.txt": {
+      "bytes": 231508,
+      "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+    },
+    "config.json": {
+      "bytes": 1731,
+      "sha256": "ba2d01770be48936a2510a7df0694975e854b7a0e04d4198cb643adb38f24727"
+    },
+    "labels.json": {
+      "bytes": 523,
+      "sha256": "7d3526eff049e8396ef64cf64e3850b11dd4ddc5e4f37f21a3f508cc088b06e7"
+    },
+    "onnx/model.onnx": {
+      "bytes": 133132845,
+      "sha256": "179daf971e71fe31fb91f8d87161f1a20eae8820d274abec2cd19655405faaa3"
+    },
+    "onnx/model_quantized.onnx": {
+      "bytes": 33843930,
+      "sha256": "8b677c81aad8b81f0792e288a3db9e9914f427190e53b0ff635610d7fa0c4dfd"
+    },
+    "special_tokens_map.json": {
+      "bytes": 695,
+      "sha256": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a"
+    },
+    "tokenizer.json": {
+      "bytes": 711495,
+      "sha256": "4f19d8d450d3a71601776a7d109773edda099a25bed57b51e65e27f7ef0fead6"
+    },
+    "tokenizer_config.json": {
+      "bytes": 1433,
+      "sha256": "ffe0155cf3c9871e056725b3e2490ade27698696cfa3b7ee032c59242d1f2158"
+    },
+    "vocab.txt": {
+      "bytes": 231508,
+      "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+    }
+  }
+}

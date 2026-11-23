@@ -1,0 +1,90 @@
+{
+  "model": "sentence-transformers/all-MiniLM-L6-v2",
+  "embedding_dimensions": 384,
+  "evaluation_dataset": "Resume-JD-Relevance-GroundTruth-Benchmark",
+  "benchmark_pairs_count": 8,
+  "fp32_baseline": {
+    "model_size_mb": 89.6,
+    "latency_ms": 0.09,
+    "mrr_at_10": 1.0,
+    "ndcg_at_5": 1.0,
+    "pearson_ats_correlation": 0.8009,
+    "accuracy_drop_from_float": "0.0%"
+  },
+  "q8_quantized": {
+    "model_size_mb": 23.4,
+    "latency_ms": 0.32,
+    "mrr_at_10": 1.0,
+    "ndcg_at_5": 1.0,
+    "pearson_ats_correlation": 0.7987,
+    "compression_ratio": "3.83x",
+    "latency_speedup": "0.30x",
+    "ndcg_retention": "100.00%"
+  },
+  "relevance_score_samples": [
+    {
+      "pair_id": "pair_01",
+      "role": "Senior React / TypeScript Engineer",
+      "ground_truth": 3,
+      "recruiter_ats": 96,
+      "fp32_similarity": 0.532,
+      "q8_similarity": 0.534
+    },
+    {
+      "pair_id": "pair_02",
+      "role": "Senior React / TypeScript Engineer",
+      "ground_truth": 1,
+      "recruiter_ats": 68,
+      "fp32_similarity": 0.18,
+      "q8_similarity": 0.18
+    },
+    {
+      "pair_id": "pair_03",
+      "role": "Senior React / TypeScript Engineer",
+      "ground_truth": 0,
+      "recruiter_ats": 18,
+      "fp32_similarity": 0.053,
+      "q8_similarity": 0.054
+    },
+    {
+      "pair_id": "pair_04",
+      "role": "Machine Learning Engineer (NLP & RAG)",
+      "ground_truth": 3,
+      "recruiter_ats": 94,
+      "fp32_similarity": 0.439,
+      "q8_similarity": 0.437
+    },
+    {
+      "pair_id": "pair_05",
+      "role": "Machine Learning Engineer (NLP & RAG)",
+      "ground_truth": 1,
+      "recruiter_ats": 54,
+      "fp32_similarity": -0.034,
+      "q8_similarity": -0.037
+    },
+    {
+      "pair_id": "pair_06",
+      "role": "DevOps & Cloud Infrastructure Architect",
+      "ground_truth": 3,
+      "recruiter_ats": 95,
+      "fp32_similarity": 0.423,
+      "q8_similarity": 0.422
+    },
+    {
+      "pair_id": "pair_07",
+      "role": "DevOps & Cloud Infrastructure Architect",
+      "ground_truth": 0,
+      "recruiter_ats": 12,
+      "fp32_similarity": 0.163,
+      "q8_similarity": 0.163
+    },
+    {
+      "pair_id": "pair_08",
+      "role": "Backend Distributed Systems Engineer",
+      "ground_truth": 3,
+      "recruiter_ats": 92,
+      "fp32_similarity": 0.48,
+      "q8_similarity": 0.481
+    }
+  ]
+}

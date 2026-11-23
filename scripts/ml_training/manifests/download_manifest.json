@@ -1,0 +1,175 @@
+{
+  "generated_at": "2026-10-27T12:15:38Z",
+  "models": {
+    "resume-parser-v3": {
+      "repo": "sanaullah7964/AuraATS-Resume-Parser-MiniLM-V3",
+      "target_dir": "models/resume-parser-v3",
+      "files": {
+        "onnx/model.onnx": {
+          "status": "FAILED",
+          "error": "HTTP Error 401: Unauthorized"
+        },
+        "onnx/model_quantized.onnx": {
+          "status": "FAILED",
+          "error": "HTTP Error 401: Unauthorized"
+        },
+        "config.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/config.json",
+          "bytes": 1731,
+          "sha256": "ba2d01770be48936a2510a7df0694975e854b7a0e04d4198cb643adb38f24727"
+        },
+        "labels.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/labels.json",
+          "bytes": 523,
+          "sha256": "7d3526eff049e8396ef64cf64e3850b11dd4ddc5e4f37f21a3f508cc088b06e7"
+        },
+        "tokenizer.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/tokenizer.json",
+          "bytes": 711495,
+          "sha256": "4f19d8d450d3a71601776a7d109773edda099a25bed57b51e65e27f7ef0fead6"
+        },
+        "tokenizer_config.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/tokenizer_config.json",
+          "bytes": 1433,
+          "sha256": "ffe0155cf3c9871e056725b3e2490ade27698696cfa3b7ee032c59242d1f2158"
+        },
+        "special_tokens_map.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/special_tokens_map.json",
+          "bytes": 695,
+          "sha256": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a"
+        },
+        "vocab.txt": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/vocab.txt",
+          "bytes": 231508,
+          "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+        },
+        "release_manifest.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/release_manifest.json",
+          "bytes": 2297,
+          "sha256": "3cfe879d3b037f8780a38a1d866c80d5a13e74354d4cd027d16fc04086237b7e"
+        },
+        "README.md": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/README.md",
+          "bytes": 18876,
+          "sha256": "b4c3f128903e66b2d1f66b2bb5e893c1a48b2b04049e4e160817e294c1b68639"
+        },
+        ".gitattributes": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/.gitattributes",
+          "bytes": 1519,
+          "sha256": "11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361"
+        },
+        "browser_tokenizer/config.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/browser_tokenizer/config.json",
+          "bytes": 1731,
+          "sha256": "ba2d01770be48936a2510a7df0694975e854b7a0e04d4198cb643adb38f24727"
+        },
+        "browser_tokenizer/special_tokens_map.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/browser_tokenizer/special_tokens_map.json",
+          "bytes": 695,
+          "sha256": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a"
+        },
+        "browser_tokenizer/tokenizer.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/browser_tokenizer/tokenizer.json",
+          "bytes": 711495,
+          "sha256": "4f19d8d450d3a71601776a7d109773edda099a25bed57b51e65e27f7ef0fead6"
+        },
+        "browser_tokenizer/tokenizer_config.json": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/browser_tokenizer/tokenizer_config.json",
+          "bytes": 1433,
+          "sha256": "ffe0155cf3c9871e056725b3e2490ade27698696cfa3b7ee032c59242d1f2158"
+        },
+        "browser_tokenizer/vocab.txt": {
+          "status": "PASSED",
+          "path": "models/resume-parser-v3/browser_tokenizer/vocab.txt",
+          "bytes": 231508,
+          "sha256": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+        }
+      }
+    },
+    "semantic-minilm-v1": {
+      "repo": "sanaullah7964/AuraATS-Semantic-MiniLM-V1",
+      "target_dir": "models/semantic-minilm-v1",
+      "files": {
+        "onnx/model.onnx": {
+          "status": "FAILED",
+          "error": "HTTP Error 401: Unauthorized"
+        },
+        "onnx/model_quantized.onnx": {
+          "status": "FAILED",
+          "error": "HTTP Error 401: Unauthorized"
+        },
+        "model.safetensors": {
+          "status": "FAILED",
+          "error": "HTTP Error 401: Unauthorized"
+        },
+        "1_Pooling/config.json": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/1_Pooling/config.json",
+          "bytes": 90,
+          "sha256": "4fef0a7e8c8ee36e74c0fad89bab60ade72324442d43f559ea219bb7c2580710"
+        },
+        "config.json": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/config.json",
+          "bytes": 745,
+          "sha256": "b6fb0930a64474449442073d24c029d9e09ff41037a3dd5e27f7fe52139faa66"
+        },
+        "modules.json": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/modules.json",
+          "bytes": 429,
+          "sha256": "fa7d796a215e1b2416773062891923b191fc5a4849bc44e322997433c90f459c"
+        },
+        "tokenizer.json": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/tokenizer.json",
+          "bytes": 711649,
+          "sha256": "851ca67100d372ca3ae031a6abd168f53489eebfd7d89523f35c5c9b4d372c3c"
+        },
+        "tokenizer_config.json": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/tokenizer_config.json",
+          "bytes": 594,
+          "sha256": "4817907ff3846ed899a62cccad0193c21d0792130c6139d8362187153eeff283"
+        },
+        "config_sentence_transformers.json": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/config_sentence_transformers.json",
+          "bytes": 284,
+          "sha256": "c6029e1515d4cd9575538a6e76a04ee4b9eecf5454db039dedf628cc62819a40"
+        },
+        "sentence_bert_config.json": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/sentence_bert_config.json",
+          "bytes": 241,
+          "sha256": "3084164002c0bca01b0259c5327123803fce32e660a57feb93184ffead186fc8"
+        },
+        "README.md": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/README.md",
+          "bytes": 21083,
+          "sha256": "4f56391992d4315bc8cbc9cd785edd64f0ef0d73e420db6af270373ceedfe1c9"
+        },
+        ".gitattributes": {
+          "status": "PASSED",
+          "path": "models/semantic-minilm-v1/.gitattributes",
+          "bytes": 1519,
+          "sha256": "11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361"
+        }
+      }
+    }
+  }
+}
