@@ -2,6 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import { MODEL_CONFIG } from './modelConfig';
 import { ModelHealthReport, ModelPrecision } from './types';
+import { getRemoteMlDiagnostics } from './remoteAuraClient';
 
 interface LoadedParserState {
   model: any;
@@ -224,12 +225,30 @@ export function getModelHealthReport(): ModelHealthReport {
     embedderManifestFiles[embedderFileKey]?.bytes ||
     (embedderPrecision === 'int8' ? 58730000 : 90377000);
 
+  const remoteDiag = getRemoteMlDiagnostics();
+  const remoteParserReady = Boolean(
+    remoteDiag.enabled &&
+    remoteDiag.configured &&
+    !remoteDiag.circuitBreaker.active &&
+    remoteDiag.inferenceAuthorized !== false &&
+    (remoteDiag.serviceHealth?.parser_loaded ?? remoteDiag.reachable)
+  );
+  const remoteSemanticReady = Boolean(
+    remoteDiag.enabled &&
+    remoteDiag.configured &&
+    !remoteDiag.circuitBreaker.active &&
+    remoteDiag.inferenceAuthorized !== false &&
+    (remoteDiag.serviceHealth?.semantic_loaded ?? remoteDiag.reachable)
+  );
+
   const parserStatus = parserState
     ? 'ready'
     : !MODEL_CONFIG.ENABLE_MINILM_V3
     ? 'disabled'
     : parserOnnxPresent
     ? 'standby'
+    : remoteParserReady
+    ? 'remote_ready'
     : 'fallback_only';
 
   const embedderStatus = embedderState
@@ -238,6 +257,8 @@ export function getModelHealthReport(): ModelHealthReport {
     ? 'disabled'
     : embedderOnnxPresent
     ? 'standby'
+    : remoteSemanticReady
+    ? 'remote_ready'
     : 'fallback_only';
 
   return {
@@ -249,6 +270,7 @@ export function getModelHealthReport(): ModelHealthReport {
       featureFlagEnabled: MODEL_CONFIG.ENABLE_MINILM_V3,
       onnxWeightsPresent: parserOnnxPresent,
       tokenizerPresent: parserTokenizerPresent,
+      remoteBridgeReady: remoteParserReady,
       modelFile: parserFileKey,
       modelBytes: parserActualBytes,
       expectedBytes: parserExpectedBytes,
@@ -256,7 +278,11 @@ export function getModelHealthReport(): ModelHealthReport {
       inputNames: parserState?.inputNames || ['input_ids', 'attention_mask'],
       outputNames: parserState?.outputNames || ['logits'],
       labelsCount: parserState?.labels ? Object.keys(parserState.labels).length : 27,
-      error: parserLastError || (!parserOnnxPresent ? `ONNX binary not downloaded at models/resume-parser-v3/${parserFileKey} (Native Self Engine fallback active).` : null)
+      error: parserLastError || (!parserOnnxPresent
+        ? (remoteParserReady
+            ? 'Local ONNX not bundled; Remote Kaggle FastAPI Parser Bridge ready.'
+            : remoteDiag.authErrorDetail || `ONNX binary not downloaded at models/resume-parser-v3/${parserFileKey} (Native Self Engine fallback active).`)
+        : null)
     },
     semanticV1: {
       status: embedderStatus,
@@ -266,6 +292,7 @@ export function getModelHealthReport(): ModelHealthReport {
       featureFlagEnabled: MODEL_CONFIG.ENABLE_SEMANTIC_MINILM_V1,
       onnxWeightsPresent: embedderOnnxPresent,
       tokenizerPresent: embedderTokenizerPresent,
+      remoteBridgeReady: remoteSemanticReady,
       modelFile: embedderFileKey,
       modelBytes: embedderActualBytes,
       expectedBytes: embedderExpectedBytes,
@@ -273,7 +300,12 @@ export function getModelHealthReport(): ModelHealthReport {
       inputNames: embedderState?.inputNames || ['input_ids', 'attention_mask', 'token_type_ids'],
       outputNames: embedderState?.outputNames || ['sentence_embedding'],
       outputDimensions: 384,
-      error: embedderLastError || (!embedderOnnxPresent ? `ONNX binary not downloaded at models/semantic-minilm-v1/${embedderFileKey} (Deterministic harmonic vector fallback active).` : null)
-    }
+      error: embedderLastError || (!embedderOnnxPresent
+        ? (remoteSemanticReady
+            ? 'Local ONNX not bundled; Remote Kaggle FastAPI Embedder Bridge ready.'
+            : remoteDiag.authErrorDetail || `ONNX binary not downloaded at models/semantic-minilm-v1/${embedderFileKey} (Deterministic harmonic vector fallback active).`)
+        : null)
+    },
+    remoteInference: remoteDiag,
   };
 }

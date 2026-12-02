@@ -158,16 +158,23 @@ export const LinearRegressionLab: React.FC<LinearRegressionLabProps> = ({
     const poolJobs = activeJobs.length > 0 ? activeJobs : allJobs;
     const liveApps = applications || [];
 
-    // Deduplicate candidate pool by email or id
+    // Deduplicate candidate pool by BOTH id and real non-internal email
     const candMap = new Map<string, any>();
+    const seenCandIds = new Set<string>();
     (candidates || []).forEach((c: any) => {
       if (!c) return;
       const email = String(c.email || '').trim().toLowerCase();
-      const key =
-        email && email !== 'not detected' && email !== 'candidate@example.com' && !email.endsWith('@auraats.internal')
-          ? `email:${email}`
-          : `id:${c.id || Math.random()}`;
-      if (!candMap.has(key)) candMap.set(key, c);
+      const isRealEmail =
+        Boolean(email) &&
+        email !== 'not detected' &&
+        email !== 'candidate@example.com' &&
+        !email.endsWith('@auraats.internal');
+      const cid = c.id ? String(c.id).trim() : '';
+      if (cid && seenCandIds.has(cid)) return;
+      const key = isRealEmail ? `email:${email}` : `id:${cid || Math.random()}`;
+      if (candMap.has(key)) return;
+      if (cid) seenCandIds.add(cid);
+      candMap.set(key, c);
     });
     const liveCandidates = Array.from(candMap.values());
 
@@ -219,7 +226,7 @@ export const LinearRegressionLab: React.FC<LinearRegressionLabProps> = ({
         if (!isNaN(salRaw) && salRaw > 0) {
           const salK = salRaw >= 1000 ? Math.round(salRaw / 1000) : salRaw;
           points.push({
-            id: `cand_sal_${c.id || idx}`,
+            id: `cand_sal_${c.id || 'c'}_${idx}`,
             name: `${c.fullName || c.name || 'Candidate'}`,
             meta: 'Candidate Desired Comp',
             x: getCandidateExpYears(c),
@@ -237,7 +244,7 @@ export const LinearRegressionLab: React.FC<LinearRegressionLabProps> = ({
         if (!isNaN(atsScore) && atsScore > 0 && targetJob) {
           const matchScore = calculateCandidateMatchScore(c, targetJob);
           points.push({
-            id: `cand_ats_${c.id || idx}`,
+            id: `cand_ats_${c.id || 'c'}_${idx}`,
             name: `${c.fullName || c.name || 'Candidate'}`,
             meta: `Best/Applied Job: ${targetJob.title}`,
             x: atsScore,
@@ -253,7 +260,7 @@ export const LinearRegressionLab: React.FC<LinearRegressionLabProps> = ({
         if (skillCount > 0 && targetJob) {
           const matchScore = calculateCandidateMatchScore(c, targetJob);
           points.push({
-            id: `cand_sk_${c.id || idx}`,
+            id: `cand_sk_${c.id || 'c'}_${idx}`,
             name: `${c.fullName || c.name || 'Candidate'}`,
             meta: `${skillCount} verified skills → ${targetJob.title}`,
             x: skillCount,

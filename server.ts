@@ -3156,6 +3156,7 @@ app.post("/api/parse-resume", async (req, res) => {
     if (providerUsed.includes("gemini")) adminSystemConfig.engineStats.geminiCount++;
     else if (providerUsed.includes("grok")) adminSystemConfig.engineStats.grokCount++;
     else if (providerUsed.includes("openrouter")) adminSystemConfig.engineStats.openRouterCount++;
+    else if (providerUsed.includes("minilm")) adminSystemConfig.engineStats.minilmV3Count++;
     else adminSystemConfig.engineStats.selfCount++;
     adminSystemConfig.totalParsedResumes++;
 
@@ -3211,6 +3212,7 @@ app.post("/api/live-test", async (req, res) => {
     if (providerUsed.includes("gemini")) adminSystemConfig.engineStats.geminiCount++;
     else if (providerUsed.includes("grok")) adminSystemConfig.engineStats.grokCount++;
     else if (providerUsed.includes("openrouter")) adminSystemConfig.engineStats.openRouterCount++;
+    else if (providerUsed.includes("minilm")) adminSystemConfig.engineStats.minilmV3Count++;
     else adminSystemConfig.engineStats.selfCount++;
     adminSystemConfig.totalParsedResumes++;
 

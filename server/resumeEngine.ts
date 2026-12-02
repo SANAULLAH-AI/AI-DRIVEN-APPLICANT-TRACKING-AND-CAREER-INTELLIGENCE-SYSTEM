@@ -848,7 +848,21 @@ export async function parseResumeWithFallback(
       }
     }
 
+    // If external LLM providers were unavailable, try Local ONNX / Remote FastAPI MiniLM-V3 directly
     if (!llmRes) {
+      try {
+        const { parseWithMiniLMV3 } = await import("./ml/parserAdapter");
+        const mlRes = await parseWithMiniLMV3(text, fileName);
+        if (mlRes.engineUsed === "minilm-v3") {
+          return {
+            parsed: mlRes.parsed,
+            providerUsed: mlRes.executionSource === "local-onnx" ? "minilm-v3" : "remote_fastapi_minilm_v3",
+            latencyMs: Date.now() - start,
+          };
+        }
+      } catch {
+        // ignore and use deterministic self engine
+      }
       return { parsed: selfRes, providerUsed: "self", latencyMs: Date.now() - start };
     }
 
@@ -922,6 +936,29 @@ export async function parseResumeWithFallback(
       const reason = extractReadableMessage(String(err?.message || "unavailable"));
       console.info(`[ResumeParser] ${step.name} skipped -> next engine (${reason || "unavailable"})`);
     }
+  }
+
+  // Try Local ONNX / Remote FastAPI MiniLM-V3 directly before final self_fallback
+  try {
+    const { isRemoteMlAvailableFast } = await import("./ml/remoteAuraClient");
+    const { hasParserOnnxWeights } = await import("./ml/modelRegistry");
+    if (hasParserOnnxWeights() || isRemoteMlAvailableFast()) {
+      const { parseWithMiniLMV3 } = await import("./ml/parserAdapter");
+      const mlRes = await parseWithMiniLMV3(text, fileName);
+      if (mlRes.engineUsed === "minilm-v3") {
+        const mlResult = {
+          parsed: mlRes.parsed,
+          providerUsed: mlRes.executionSource === "local-onnx" ? "minilm-v3" : "remote_fastapi_minilm_v3",
+        };
+        setBoundedCache(parseResponseCache, cacheKey, mlResult);
+        return {
+          ...mlResult,
+          latencyMs: Date.now() - start,
+        };
+      }
+    }
+  } catch {
+    // Non-fatal: continue smoothly to Native self_fallback
   }
 
   const fallbackResult = {
@@ -1408,10 +1445,63 @@ export async function matchResumeToJobWithFallback(params: {
     }
   }
 
+  const baseAnalysis = computeDeterministicJobMatch(resume, effectiveJob, studentProfile);
+
+  // Try Remote FastAPI /v1/match directly if healthy & not in cooldown
+  try {
+    const { isRemoteMlAvailableFast, callRemoteMatch } = await import("./ml/remoteAuraClient");
+    if (isRemoteMlAvailableFast()) {
+      const resumeTextStr =
+        resume?.rawText ||
+        [
+          resume?.summary || "",
+          ...(resume?.extractedSkills?.technical || []),
+          ...(studentProfile?.skills || []),
+          studentProfile?.headline || "",
+          studentProfile?.bio || "",
+        ].filter(Boolean).join(". ");
+      const jdTextStr =
+        effectiveJob?.description ||
+        [
+          effectiveJob?.title || "",
+          ...(effectiveJob?.requiredSkills || []),
+          effectiveJob?.shortSummary || "",
+        ].filter(Boolean).join(". ");
+
+      if (resumeTextStr.trim().length >= 15 && jdTextStr.trim().length >= 15) {
+        const remoteMatch = await callRemoteMatch(resumeTextStr, jdTextStr);
+        if (remoteMatch.ok) {
+          const directScore = Math.min(100, Math.max(0, Math.round(remoteMatch.matchPercentage)));
+          const remoteMatchResult = {
+            providerUsed: "remote_fastapi_match",
+            jobUsed: effectiveJob,
+            analysis: {
+              ...baseAnalysis,
+              overallMatchScore: directScore,
+              semanticMatchScore: directScore,
+              aiFeedback: `${baseAnalysis.aiFeedback} [Remote Neural Fit: ${directScore}% (${remoteMatch.fitLabel || "Evaluated"}) via Semantic-MiniLM-V1]`,
+              remoteMatchDetails: {
+                method: "remote_fastapi_match",
+                remoteNeuralMatchScore: remoteMatch.matchPercentage,
+                remoteSimilarity: remoteMatch.similarityScore,
+                remoteModelVersion: remoteMatch.modelVersion,
+                remoteLatencyMs: remoteMatch.latencyMs,
+              },
+            },
+          };
+          setBoundedCache(matchResponseCache, matchKey, remoteMatchResult);
+          return remoteMatchResult;
+        }
+      }
+    }
+  } catch {
+    // non-fatal fallback to deterministic analysis
+  }
+
   const deterministicResult = {
     providerUsed: "deterministic_fallback",
     jobUsed: effectiveJob,
-    analysis: computeDeterministicJobMatch(resume, effectiveJob, studentProfile),
+    analysis: baseAnalysis,
   };
   setBoundedCache(matchResponseCache, matchKey, deterministicResult);
   return deterministicResult;

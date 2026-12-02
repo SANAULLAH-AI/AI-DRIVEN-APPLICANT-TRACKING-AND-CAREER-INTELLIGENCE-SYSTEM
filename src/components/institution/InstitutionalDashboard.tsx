@@ -222,7 +222,8 @@ export const InstitutionalDashboard: React.FC<InstitutionalDashboardProps> = ({
 
   // Normalize all real students/candidates without fabricating skills, degrees, or scores
   const normalizedTalentPool = useMemo<NormalizedStudent[]>(() => {
-    const seenKeys = new Set<string>();
+    const seenEmails = new Set<string>();
+    const seenIds = new Set<string>();
     const list: NormalizedStudent[] = [];
 
     effectiveRawStudents.forEach((cand, idx) => {
@@ -231,12 +232,18 @@ export const InstitutionalDashboard: React.FC<InstitutionalDashboardProps> = ({
       const rawEmail = (cand.email || '').trim();
       if (!rawName || rawName === 'Candidate Profile') return;
 
-      const dedupKey =
-        rawEmail && rawEmail !== 'candidate@example.com' && rawEmail !== 'Not detected'
-          ? rawEmail.toLowerCase()
-          : cand.id || `${rawName.toLowerCase()}_${idx}`;
-      if (seenKeys.has(dedupKey)) return;
-      seenKeys.add(dedupKey);
+      const cleanId = cand.id ? String(cand.id).trim() : '';
+      const lowerEmail = rawEmail.toLowerCase();
+      const isRealEmail =
+        Boolean(lowerEmail) &&
+        lowerEmail !== 'candidate@example.com' &&
+        lowerEmail !== 'not detected' &&
+        !lowerEmail.endsWith('@auraats.internal');
+
+      if (cleanId && seenIds.has(cleanId)) return;
+      if (isRealEmail && seenEmails.has(lowerEmail)) return;
+      if (cleanId) seenIds.add(cleanId);
+      if (isRealEmail) seenEmails.add(lowerEmail);
 
       const prof = cand.studentProfile || {};
       const resume = cand.parsedResume || cand.resume || prof.resume || null;
@@ -1259,9 +1266,9 @@ export const InstitutionalDashboard: React.FC<InstitutionalDashboardProps> = ({
 
           {/* Student Roster Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filteredTalentBook.map((student) => (
+            {filteredTalentBook.map((student, idx) => (
               <div
-                key={student.id}
+                key={`${student.id}_${idx}`}
                 className="bg-white rounded-3xl border border-slate-200 hover:border-indigo-300 p-5 shadow-sm hover:shadow-md transition space-y-3.5 flex flex-col justify-between"
               >
                 <div className="space-y-2.5">
@@ -1465,9 +1472,9 @@ export const InstitutionalDashboard: React.FC<InstitutionalDashboardProps> = ({
                         </div>
                       ) : (
                         <div className="space-y-1.5">
-                          {topMatches.map(({ student, pct }) => (
+                          {topMatches.map(({ student, pct }, mIdx) => (
                             <div
-                              key={student.id}
+                              key={`${student.id}_${mIdx}`}
                               className="flex items-center justify-between text-xs bg-white px-2.5 py-1.5 rounded-xl border border-slate-200"
                             >
                               <div className="flex items-center gap-2 min-w-0">

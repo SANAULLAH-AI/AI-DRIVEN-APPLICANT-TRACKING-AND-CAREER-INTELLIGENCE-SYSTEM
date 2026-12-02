@@ -5,18 +5,32 @@ import { getModelHealthReport } from './modelRegistry';
 import { MODEL_CONFIG } from './modelConfig';
 import { ModelPrecision } from './types';
 import { calculateCosineSimilarity } from '../../src/utils/clientEmbedding';
+import {
+  checkRemoteMlHealth,
+  callRemoteMatch,
+  getRemoteMlAuditEntries,
+  getRemoteMlDiagnostics,
+} from './remoteAuraClient';
+import { AuditLogModel, isMongoConnected } from '../db';
 
 export const modelRouter = express.Router();
 
-// GET /api/ml/health - Complete model health and benchmark metrics
-modelRouter.get('/health', (req, res) => {
+// GET /api/ml/health - Complete model health, local ONNX state, and Remote FastAPI bridge telemetry
+modelRouter.get('/health', async (req, res) => {
   try {
+    const refreshRemote = req.query.refreshRemote === 'true';
+    const currentRemote = getRemoteMlDiagnostics();
+    if (refreshRemote || (!currentRemote.lastHealthCheckAt && currentRemote.enabled && currentRemote.hasUrl)) {
+      await checkRemoteMlHealth({ logToAudit: refreshRemote });
+    }
+
     const report = getModelHealthReport();
     res.json({
       success: true,
       service: 'AuraATS ML Inference Engine',
-      environment: 'Offline Local Server Runtime',
+      environment: 'Local ONNX + Remote Kaggle FastAPI Bridge + Native Fallback',
       models: report,
+      remoteInference: report.remoteInference,
       config: {
         enableMiniLMV3: MODEL_CONFIG.ENABLE_MINILM_V3,
         enableSemanticV1: MODEL_CONFIG.ENABLE_SEMANTIC_MINILM_V1,
@@ -30,7 +44,48 @@ modelRouter.get('/health', (req, res) => {
   }
 });
 
-// POST /api/ml/parse-v3 - Resume extraction using MiniLM V3 Token Classifier
+// POST /api/ml/remote-health-check - Force live /health probe on Remote FastAPI Bridge
+modelRouter.post('/remote-health-check', async (_req, res) => {
+  try {
+    const remoteInference = await checkRemoteMlHealth({ logToAudit: true });
+    const report = getModelHealthReport();
+    res.json({
+      success: true,
+      remoteInference,
+      models: report,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Remote health probe failed' });
+  }
+});
+
+// GET /api/ml/remote-audit - Live Remote FastAPI API call audit entries + MongoDB ML audit history
+modelRouter.get('/remote-audit', async (_req, res) => {
+  try {
+    const remoteInference = getRemoteMlDiagnostics();
+    const recentCalls = getRemoteMlAuditEntries(60);
+    let persistedMlLogs: any[] = [];
+    if (isMongoConnected()) {
+      persistedMlLogs = await (AuditLogModel as any)
+        .find({ category: 'Remote ML API' })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean()
+        .catch(() => []);
+    }
+
+    res.json({
+      success: true,
+      remoteInference,
+      recentCalls,
+      persistedMlLogs,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to read remote ML audit logs' });
+  }
+});
+
+// POST /api/ml/parse-v3 - Resume extraction using MiniLM V3 (Local ONNX -> Remote FastAPI -> Native NLP)
 modelRouter.post('/parse-v3', async (req, res) => {
   const { rawText, fileName = 'resume.pdf', precision, forceSandbox = false } = req.body;
 
@@ -38,7 +93,6 @@ modelRouter.post('/parse-v3', async (req, res) => {
     return res.status(400).json({ error: 'rawText string is required in request body.' });
   }
 
-  // Security: Payload size boundary
   if (rawText.length > MODEL_CONFIG.MAX_RESUME_TEXT_CHARS) {
     return res.status(413).json({
       error: `Payload too large. Maximum supported characters is ${MODEL_CONFIG.MAX_RESUME_TEXT_CHARS}.`
@@ -48,9 +102,10 @@ modelRouter.post('/parse-v3', async (req, res) => {
   const startTime = Date.now();
   try {
     const result = await parseWithMiniLMV3(rawText, fileName, precision as ModelPrecision, forceSandbox);
-    
-    // Privacy: Zero PII logging. Only log safe metadata
-    console.log(`[ML API /parse-v3] Processed doc: length=${rawText.length}, engineUsed=${result.engineUsed}, isFallback=${result.isFallback}, totalMs=${Date.now() - startTime}`);
+
+    console.log(
+      `[ML API /parse-v3] Processed doc: length=${rawText.length}, engineUsed=${result.engineUsed}, source=${result.executionSource}, isFallback=${result.isFallback}, totalMs=${Date.now() - startTime}`
+    );
 
     res.json({
       success: true,
@@ -93,19 +148,70 @@ modelRouter.post('/embed-v1', async (req, res) => {
   }
 });
 
-// POST /api/ml/shadow-evaluate - Parallel diagnostic comparison for ATS matching
-modelRouter.post('/shadow-evaluate', async (req, res) => {
-  const { jobDescription, candidateResumeText, jobId = 'job_eval', candidateId = 'cand_eval' } = req.body;
+// POST /api/ml/remote-match - Execute Remote FastAPI /v1/match alongside cosine comparison
+modelRouter.post('/remote-match', async (req, res) => {
+  const { jobDescription, candidateResumeText, precision, forceSandbox = true } = req.body;
 
   if (!jobDescription || !candidateResumeText) {
     return res.status(400).json({ error: 'jobDescription and candidateResumeText are required.' });
   }
 
   try {
-    // Generate custom neural embeddings in shadow mode (forceSandbox=true for diagnostics)
-    const [jobEmbed, candEmbed] = await Promise.all([
-      generateSemanticMiniLMEmbedding(jobDescription, 'fp32', true),
-      generateSemanticMiniLMEmbedding(candidateResumeText, 'fp32', true)
+    const [remoteMatch, jobEmbed, candEmbed] = await Promise.all([
+      callRemoteMatch(String(candidateResumeText), String(jobDescription), {
+        modelVersion: (precision === 'int8' ? 'int8' : MODEL_CONFIG.EMBEDDER_PRECISION) as ModelPrecision,
+        bypassCooldown: Boolean(forceSandbox),
+        logToAudit: Boolean(forceSandbox),
+      }),
+      generateSemanticMiniLMEmbedding(String(jobDescription), precision as ModelPrecision, Boolean(forceSandbox)),
+      generateSemanticMiniLMEmbedding(String(candidateResumeText), precision as ModelPrecision, Boolean(forceSandbox)),
+    ]);
+
+    const localCosine = calculateCosineSimilarity(
+      candEmbed.embedding,
+      jobEmbed.embedding,
+      { model: candEmbed.model, isNeural: candEmbed.isNeural },
+      { model: jobEmbed.model, isNeural: jobEmbed.isNeural }
+    );
+    const localCosinePct = Math.round(localCosine * 100);
+    const directMatchPct = remoteMatch.ok
+      ? remoteMatch.matchPercentage
+      : localCosinePct;
+
+    res.json({
+      success: true,
+      remoteMatch,
+      localEmbedComparison: {
+        cosinePercent: localCosinePct,
+        model: candEmbed.model,
+        executionSource: candEmbed.executionSource,
+        isNeural: candEmbed.isNeural,
+      },
+      directMatchPct,
+      evaluatedAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Remote match error' });
+  }
+});
+
+// POST /api/ml/shadow-evaluate - Parallel diagnostic comparison for ATS matching (includes Remote /v1/match)
+modelRouter.post('/shadow-evaluate', async (req, res) => {
+  const { jobDescription, candidateResumeText, jobId = 'job_eval', candidateId = 'cand_eval', forceSandbox = true } = req.body;
+
+  if (!jobDescription || !candidateResumeText) {
+    return res.status(400).json({ error: 'jobDescription and candidateResumeText are required.' });
+  }
+
+  try {
+    const [jobEmbed, candEmbed, remoteMatch] = await Promise.all([
+      generateSemanticMiniLMEmbedding(jobDescription, MODEL_CONFIG.EMBEDDER_PRECISION, Boolean(forceSandbox)),
+      generateSemanticMiniLMEmbedding(candidateResumeText, MODEL_CONFIG.EMBEDDER_PRECISION, Boolean(forceSandbox)),
+      callRemoteMatch(String(candidateResumeText), String(jobDescription), {
+        modelVersion: MODEL_CONFIG.EMBEDDER_PRECISION,
+        bypassCooldown: Boolean(forceSandbox),
+        logToAudit: Boolean(forceSandbox),
+      }),
     ]);
 
     const shadowCosine = calculateCosineSimilarity(
@@ -116,6 +222,9 @@ modelRouter.post('/shadow-evaluate', async (req, res) => {
     );
 
     const shadowCosinePercent = Math.round(shadowCosine * 100);
+    const directScorePercent = remoteMatch.ok
+      ? remoteMatch.matchPercentage
+      : shadowCosinePercent;
 
     res.json({
       success: true,
@@ -124,8 +233,11 @@ modelRouter.post('/shadow-evaluate', async (req, res) => {
       shadowCosinePercent,
       shadowModel: candEmbed.model,
       shadowVersion: candEmbed.version,
+      shadowExecutionSource: candEmbed.executionSource,
       shadowDimensions: candEmbed.dimensions,
-      atsThresholdSatisfied: shadowCosinePercent >= 80,
+      remoteMatch,
+      directScorePercent,
+      atsThresholdSatisfied: directScorePercent >= 80,
       evaluatedAt: new Date().toISOString()
     });
   } catch (err: any) {

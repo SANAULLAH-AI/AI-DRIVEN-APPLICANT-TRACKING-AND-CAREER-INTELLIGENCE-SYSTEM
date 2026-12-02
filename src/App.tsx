@@ -379,13 +379,25 @@ export default function App() {
     const seenApplicantKeys = new Set<string>();
     const seenIdentityKeys = new Set<string>();
 
-    const getIdentityKey = (c: any) => {
+    const getIdentityKeys = (c: any): string[] => {
+      const keys: string[] = [];
       const email = (c.email || '').trim().toLowerCase();
       if (email && email !== 'not detected' && email !== 'candidate@example.com' && !email.endsWith('@auraats.internal')) {
-        return `email:${email}`;
+        keys.push(`email:${email}`);
       }
-      return c.id ? `id:${c.id}` : `name:${(c.name || c.fullName || '').toLowerCase()}`;
+      if (c.id) {
+        keys.push(`id:${c.id}`);
+      }
+      if (keys.length === 0) {
+        keys.push(`name:${(c.name || c.fullName || '').toLowerCase()}`);
+      }
+      return keys;
     };
+
+    const getIdentityKey = (c: any) => getIdentityKeys(c)[0];
+
+    const hasSeenCandidate = (c: any) => getIdentityKeys(c).some((k) => seenIdentityKeys.has(k));
+    const markCandidateSeen = (c: any) => getIdentityKeys(c).forEach((k) => seenIdentityKeys.add(k));
 
     const computeScoreForJob = (c: any, job: Job) => {
       const resumeObj = c.resume || c.parsedResume || null;
@@ -439,7 +451,7 @@ export default function App() {
       const appKey = `${getIdentityKey(c)}::${c.appliedJobId}`;
       if (seenApplicantKeys.has(appKey)) continue;
       seenApplicantKeys.add(appKey);
-      seenIdentityKeys.add(getIdentityKey(c));
+      markCandidateSeen(c);
 
       const matchedJob = recruiterJobs.find((j) => j.id === c.appliedJobId);
       const matchingApp = applications.find(
@@ -481,7 +493,7 @@ export default function App() {
       );
       if (!baseCand) continue;
       seenApplicantKeys.add(appKey);
-      seenIdentityKeys.add(getIdentityKey(baseCand));
+      markCandidateSeen(baseCand);
 
       const matchedJob = recruiterJobs.find((j) => j.id === app.jobId);
       const score = matchedJob
@@ -510,9 +522,8 @@ export default function App() {
     // 3. Auto-match verified Talent Pool candidates against the recruiter's active posted jobs
     for (const c of candidates) {
       if (!c || (!c.id && !c.email && !c.name && !c.fullName)) continue;
-      const idKey = getIdentityKey(c);
-      if (seenIdentityKeys.has(idKey)) continue;
-      seenIdentityKeys.add(idKey);
+      if (hasSeenCandidate(c)) continue;
+      markCandidateSeen(c);
 
       const candWorkStatus = c.workStatus || c.studentProfile?.workStatus || 'open_to_work';
       if (candWorkStatus === 'already_working') {

@@ -180,11 +180,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isRunningBenchmark, setIsRunningBenchmark] = useState<boolean>(false);
   const [updatingEngine, setUpdatingEngine] = useState<boolean>(false);
 
-  // Custom ML Models Diagnostic State
+  // Custom ML Models & Remote FastAPI Bridge Diagnostic State
   const [mlHealth, setMlHealth] = useState<any>(null);
   const [isLoadingMlHealth, setIsLoadingMlHealth] = useState<boolean>(false);
+  const [isProbingRemoteHealth, setIsProbingRemoteHealth] = useState<boolean>(false);
   const [mlTestResult, setMlTestResult] = useState<any>(null);
   const [isRunningMlTest, setIsRunningMlTest] = useState<boolean>(false);
+  const [remoteAuditCalls, setRemoteAuditCalls] = useState<any[]>([]);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [confirmPurgeDemo, setConfirmPurgeDemo] = useState<boolean>(false);
 
@@ -389,14 +391,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  // Fetch Audit Logs
+  // Fetch Audit Logs + Live Remote ML API Audit Buffer
   const fetchAuditLogs = async () => {
     setLoadingLogs(true);
     try {
-      const res = await fetch('/api/admin/audit-logs');
-      const data = await res.json();
-      if (Array.isArray(data.logs)) {
-        setAuditLogs(data.logs);
+      const [sysRes, mlRes] = await Promise.all([
+        fetch('/api/admin/audit-logs', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
+        fetch('/api/ml/remote-audit', { cache: 'no-store' }).then((r) => r.json()).catch(() => null),
+      ]);
+      if (Array.isArray(sysRes?.logs)) {
+        setAuditLogs(sysRes.logs);
+      }
+      if (Array.isArray(mlRes?.recentCalls)) {
+        setRemoteAuditCalls(mlRes.recentCalls);
       }
     } catch (e) {
       console.warn('Fallback audit logs');
@@ -473,14 +480,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [activeTab]);
 
-  // Fetch Custom ML Models Subsystem Health
-  const fetchMlHealth = async () => {
+  // Fetch Custom ML Models Subsystem Health (includes Remote Kaggle FastAPI status)
+  const fetchMlHealth = async (refreshRemote = false) => {
     setIsLoadingMlHealth(true);
     try {
-      const res = await fetch('/api/ml/health');
+      const res = await fetch(`/api/ml/health${refreshRemote ? '?refreshRemote=true' : ''}`, { cache: 'no-store' });
       const data = await res.json();
       if (data.success) {
         setMlHealth(data);
+        if (Array.isArray(data.remoteInference?.recentAudit)) {
+          setRemoteAuditCalls(data.remoteInference.recentAudit);
+        }
       }
     } catch (e) {
       console.warn('Failed to load ML health');
@@ -489,11 +499,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleProbeRemoteMlHealth = async () => {
+    setIsProbingRemoteHealth(true);
+    try {
+      const res = await fetch('/api/ml/remote-health-check', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        setMlHealth((prev: any) => ({
+          ...(prev || {}),
+          models: data.models,
+          remoteInference: data.remoteInference,
+        }));
+        if (Array.isArray(data.remoteInference?.recentAudit)) {
+          setRemoteAuditCalls(data.remoteInference.recentAudit);
+        }
+        const ok = Boolean(data.remoteInference?.reachable);
+        onShowToast(
+          ok
+            ? `Remote FastAPI /health OK (${data.remoteInference?.lastHealthLatencyMs ?? 0}ms).`
+            : 'Remote FastAPI tunnel is unreachable; fallback engines remain active.'
+        );
+      }
+    } catch (err: any) {
+      onShowToast('Remote health probe error: ' + (err?.message || err));
+    } finally {
+      setIsProbingRemoteHealth(false);
+    }
+  };
+
   const handleRunSandboxMlTest = async () => {
     setIsRunningMlTest(true);
     setMlTestResult(null);
+    const sampleJd =
+      'Senior AI Software Engineer requiring Python, PyTorch, Hugging Face Transformers, FastAPI, LangChain, RAG, React, TypeScript, Docker, and AWS.';
     try {
-      const [parseRes, embedRes] = await Promise.all([
+      const [parseRes, embedRes, matchRes] = await Promise.all([
         fetch('/api/ml/parse-v3', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -503,17 +543,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: 'Senior AI / Machine Learning Engineer with Python, PyTorch, and NLP', forceSandbox: true })
-        }).then(r => r.json())
+        }).then(r => r.json()),
+        fetch('/api/ml/remote-match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ candidateResumeText: benchmarkText, jobDescription: sampleJd, forceSandbox: true })
+        }).then(r => r.json()).catch(() => null),
       ]);
 
-      setMlTestResult({ parseRes, embedRes });
-      const usedRealNeural = !parseRes?.isFallback || Boolean(embedRes?.isNeural);
+      setMlTestResult({ parseRes, embedRes, matchRes });
+      const usedRemoteOrOnnx =
+        !parseRes?.isFallback ||
+        Boolean(embedRes?.isNeural) ||
+        Boolean(matchRes?.remoteMatch?.ok);
       onShowToast(
-        usedRealNeural
-          ? 'Sandbox ML inference executed using local ONNX neural weights.'
-          : 'Sandbox executed in fallback mode (.onnx weight binaries are not downloaded locally yet).'
+        usedRemoteOrOnnx
+          ? 'Sandbox ML inference executed with neural telemetry.'
+          : 'Sandbox executed safely in Native/Deterministic fallback mode.'
       );
-      fetchMlHealth();
+      fetchMlHealth(false);
     } catch (err: any) {
       onShowToast('ML Sandbox test failed: ' + (err?.message || err));
     } finally {
@@ -2295,14 +2343,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                    {filteredUsers.map((u) => {
+                    {filteredUsers.map((u, uIdx) => {
                       const uid = u.id || u._id;
                       const d = u.details || {};
                       const roleUpper = (u.role || 'student').toUpperCase();
                       const isSuspended = u.status === 'suspended';
 
                       return (
-                        <tr key={uid} className={`transition ${isSuspended ? 'bg-rose-50/40' : 'hover:bg-slate-50/80'}`}>
+                        <tr key={`${uid}_${uIdx}`} className={`transition ${isSuspended ? 'bg-rose-50/40' : 'hover:bg-slate-50/80'}`}>
                           <td className="p-3">
                             <div className="flex items-center space-x-3">
                               <img
@@ -3250,6 +3298,76 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Remote ML FastAPI API Call Audit Buffer */}
+          <div className="p-6 bg-white border border-slate-200 rounded-3xl shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                  <Server className="w-4 h-4 text-emerald-600" />
+                  Remote Kaggle FastAPI ML Call Audit Trail
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Zero-PII telemetry of <code className="bg-slate-100 px-1 rounded">/health</code>, <code className="bg-slate-100 px-1 rounded">/v1/parse-resume</code>, <code className="bg-slate-100 px-1 rounded">/v1/embed</code>, and <code className="bg-slate-100 px-1 rounded">/v1/match</code> calls &amp; fallback triggers.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">
+                {remoteAuditCalls.length} recent call(s)
+              </span>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
+                    <th className="p-3">Time</th>
+                    <th className="p-3">Endpoint</th>
+                    <th className="p-3">Version</th>
+                    <th className="p-3">HTTP</th>
+                    <th className="p-3">Latency</th>
+                    <th className="p-3">Outcome</th>
+                    <th className="p-3">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {remoteAuditCalls.map((entry: any) => (
+                    <tr key={entry.id} className="hover:bg-slate-50/80 transition">
+                      <td className="p-3 text-[11px] font-mono text-slate-500 whitespace-nowrap">
+                        {entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString() : '-'}
+                      </td>
+                      <td className="p-3 font-mono font-bold text-slate-900 text-[11px]">
+                        {entry.method} {entry.endpoint}
+                      </td>
+                      <td className="p-3 font-mono text-[11px] uppercase">{entry.modelVersion || '-'}</td>
+                      <td className="p-3 font-mono text-[11px]">{entry.statusCode ?? 'NET'}</td>
+                      <td className="p-3 font-mono text-[11px]">{entry.latencyMs ?? 0}ms</td>
+                      <td className="p-3">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                          entry.outcome === 'success' || entry.outcome === 'health_ok'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : entry.outcome === 'auth_error'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}>
+                          {entry.outcome}
+                        </span>
+                      </td>
+                      <td className="p-3 text-[11px] font-mono text-slate-600 max-w-sm truncate" title={entry.detail}>
+                        {entry.detail}
+                      </td>
+                    </tr>
+                  ))}
+                  {remoteAuditCalls.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center text-slate-400">
+                        No Remote FastAPI calls recorded yet in this session. Probe /health or run Sandbox Test in Custom ONNX Models.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
@@ -3770,7 +3888,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={fetchMlHealth}
+                  onClick={() => fetchMlHealth(true)}
                   disabled={isLoadingMlHealth}
                   className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700 flex items-center gap-1.5 transition"
                 >
@@ -3783,9 +3901,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {mlHealth && (!mlHealth.models?.parserV3?.onnxWeightsPresent || !mlHealth.models?.semanticV1?.onnxWeightsPresent) && (
               <div className="mt-4 p-3 rounded-xl bg-amber-950/60 border border-amber-700/60 text-[11px] text-amber-200 flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  <strong>Runtime Notice:</strong> Configs, tokenizers, and manifests are present locally, while large <code>.onnx</code> binary weights are not downloaded in this container — live inference uses deterministic fallback until <code>npm run download:models</code> runs.
+                  <strong>Runtime Notice:</strong> Configs, tokenizers, and manifests are present locally, while large <code>.onnx</code> binary weights are not downloaded in this container — requests cascade through Remote Kaggle FastAPI (if configured) and Native/Deterministic fallback.
                 </span>
-                <span className="font-mono text-amber-300">Fallback Active</span>
+                <span className="font-mono text-amber-300">
+                  {mlHealth.remoteInference?.inferenceAuthorized
+                    ? 'Remote FastAPI Ready'
+                    : mlHealth.remoteInference?.reachable
+                    ? 'Tunnel Online • Fallback Guard Active'
+                    : 'Fallback Active'}
+                </span>
               </div>
             )}
           </div>
@@ -3800,6 +3924,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ? { label: 'ONNX SESSION READY', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
                   : pInfo?.onnxWeightsPresent
                   ? { label: 'ONNX STANDBY (ON DISK)', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' }
+                  : pInfo?.status === 'remote_ready'
+                  ? { label: 'REMOTE FASTAPI READY', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
                   : pInfo?.status === 'disabled'
                   ? { label: 'DISABLED BY FLAG', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
                   : { label: 'MANIFEST ONLY • FALLBACK ACTIVE', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
@@ -3906,6 +4032,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ? { label: 'ONNX SESSION READY', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
                   : sInfo?.onnxWeightsPresent
                   ? { label: 'ONNX STANDBY (ON DISK)', cls: 'bg-blue-50 text-blue-700 border-blue-200' }
+                  : sInfo?.status === 'remote_ready'
+                  ? { label: 'REMOTE FASTAPI BRIDGE READY', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
                   : sInfo?.status === 'disabled'
                   ? { label: 'DISABLED BY FLAG', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
                   : { label: 'MANIFEST ONLY • FALLBACK ACTIVE', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
@@ -4007,6 +4135,231 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             })()}
           </div>
 
+          {/* Remote Kaggle FastAPI Fallback Bridge Panel */}
+          {(() => {
+            const remote = mlHealth?.remoteInference || mlHealth?.models?.remoteInference;
+            const svc = remote?.serviceHealth;
+            const auditRows = (remoteAuditCalls.length > 0 ? remoteAuditCalls : remote?.recentAudit) || [];
+
+            return (
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Server className="w-5 h-5 text-emerald-600" />
+                      <h3 className="font-bold text-slate-900 text-sm sm:text-base">
+                        Remote Kaggle FastAPI Fallback Bridge
+                      </h3>
+                      <span
+                        className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded border ${
+                          !remote?.configured
+                            ? 'bg-slate-100 text-slate-600 border-slate-200'
+                            : remote?.reachable && remote?.inferenceAuthorized === true
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : remote?.reachable && remote?.inferenceAuthorized === false
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : remote?.reachable
+                            ? 'bg-blue-50 text-blue-700 border-blue-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                        }`}
+                      >
+                        {!remote?.configured
+                          ? 'NOT CONFIGURED IN .ENV'
+                          : remote?.reachable && remote?.inferenceAuthorized === true
+                          ? 'HEALTHY & AUTHORIZED'
+                          : remote?.reachable && remote?.inferenceAuthorized === false
+                          ? 'HEALTH OK • API KEY REJECTED (401/403)'
+                          : remote?.reachable
+                          ? 'HEALTHY (/health 200 OK)'
+                          : 'OFFLINE / TUNNEL EXPIRED'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Configured via server <code className="bg-slate-100 px-1 rounded">.env</code> (<code className="bg-slate-100 px-1 rounded">AURAATS_REMOTE_ML_URL</code> &amp; <code className="bg-slate-100 px-1 rounded">AURAATS_REMOTE_ML_API_KEY</code>). Runs directly as a remote inference fallback tier alongside local ONNX, LLMs, and Native NLP without affecting existing pipelines.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {remote?.docsUrl && (
+                      <a
+                        href={remote.docsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl border border-slate-200 flex items-center gap-1.5 transition"
+                      >
+                        <Globe className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Open FastAPI /docs</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleProbeRemoteMlHealth}
+                      disabled={isProbingRemoteHealth}
+                      className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${isProbingRemoteHealth ? 'animate-spin' : ''}`} />
+                      <span>{isProbingRemoteHealth ? 'Probing /health...' : 'Probe Live /health'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Auth / Circuit Breaker Alert Banner */}
+                {remote?.authErrorDetail && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <strong>Remote Inference Notice:</strong>{' '}
+                      <span className="font-mono text-[11px]">{remote.authErrorDetail}</span>
+                      <div className="text-[11px] text-amber-800 mt-0.5">
+                        Primary pipeline continues working uninterrupted on Native/Deterministic &amp; LLM engines. Update <code>AURAATS_REMOTE_ML_URL</code> / <code>AURAATS_REMOTE_ML_API_KEY</code> in <code>.env</code> whenever Kaggle restarts.
+                      </div>
+                    </div>
+                    {remote?.circuitBreaker?.active && (
+                      <span className="px-2.5 py-1 bg-white border border-amber-300 rounded-lg font-mono text-[10px] font-bold shrink-0">
+                        Cooldown: {remote.circuitBreaker.remainingSeconds}s
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Remote Health & Metrics Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-[10px] text-slate-400 block font-medium">GET /health</span>
+                    <span className={`font-bold font-mono ${remote?.reachable ? 'text-emerald-700' : 'text-rose-700'}`}>
+                      {remote?.reachable ? `OK (${remote?.lastHealthLatencyMs ?? 0}ms)` : 'Unavailable'}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-[10px] text-slate-400 block font-medium">Parser Loaded</span>
+                    <span className="font-bold font-mono text-slate-800">
+                      {svc ? (svc.parser_loaded ? `Yes (${(svc.parser_versions || []).join('/')})` : 'No') : 'Unknown'}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-[10px] text-slate-400 block font-medium">Semantic Loaded</span>
+                    <span className="font-bold font-mono text-slate-800">
+                      {svc ? (svc.semantic_loaded ? `Yes (${(svc.semantic_versions || []).join('/')})` : 'No') : 'Unknown'}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-[10px] text-slate-400 block font-medium">.env Bearer Key</span>
+                    <span className="font-bold font-mono text-slate-800">
+                      {remote?.hasApiKey ? remote.maskedApiKey : 'Missing'}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-[10px] text-slate-400 block font-medium">Remote Hits / Calls</span>
+                    <span className="font-bold font-mono text-indigo-700">
+                      {remote?.metrics?.successfulInferenceCalls ?? 0} / {remote?.metrics?.totalCalls ?? 0}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+                    <span className="text-[10px] text-slate-400 block font-medium">Fallbacks / Avg Latency</span>
+                    <span className="font-bold font-mono text-slate-800">
+                      {remote?.metrics?.fallbackTriggers ?? 0} • {remote?.metrics?.avgLatencyMs ?? 0}ms
+                    </span>
+                  </div>
+                </div>
+
+                {/* Endpoint Specifications from OpenAPI /docs */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                      FastAPI Endpoint Contract (Synced with OpenAPI /docs)
+                    </h4>
+                    <span className="text-[11px] font-mono text-slate-500 truncate max-w-md" title={remote?.baseUrl || ''}>
+                      Base: {remote?.baseUrl || 'Not configured in .env'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {(remote?.endpointsSpec || []).map((ep: any) => (
+                      <div key={ep.path} className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-slate-900">
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 mr-1.5 text-[10px]">{ep.method}</span>
+                            {ep.path}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                            ep.authRequired ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          }`}>
+                            {ep.authRequired ? 'HTTPBearer' : 'Public'}
+                          </span>
+                        </div>
+                        <p className="text-slate-600 leading-snug">{ep.summary}</p>
+                        <div className="font-mono text-[10px] text-slate-500 truncate" title={ep.requestSchema}>
+                          Payload: {ep.requestSchema}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Live Remote API Call Audit Table */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                      Live FastAPI Call Audit Log ({auditRows.length})
+                    </h4>
+                    <span className="text-[10px] text-slate-500 font-mono">
+                      Zero PII logged • Auto-synced with System Audit Log
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
+                          <th className="p-2.5">Time</th>
+                          <th className="p-2.5">Endpoint</th>
+                          <th className="p-2.5">Ver</th>
+                          <th className="p-2.5">HTTP</th>
+                          <th className="p-2.5">Latency</th>
+                          <th className="p-2.5">Outcome</th>
+                          <th className="p-2.5">Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-slate-700">
+                        {auditRows.slice(0, 12).map((row: any) => (
+                          <tr key={row.id} className="hover:bg-slate-50/70">
+                            <td className="p-2.5 font-mono text-[10px] text-slate-500 whitespace-nowrap">
+                              {row.timestamp ? new Date(row.timestamp).toLocaleTimeString() : '-'}
+                            </td>
+                            <td className="p-2.5 font-mono font-bold text-[11px] text-slate-900">
+                              {row.method} {row.endpoint}
+                            </td>
+                            <td className="p-2.5 font-mono text-[10px] uppercase">{row.modelVersion || '-'}</td>
+                            <td className="p-2.5 font-mono text-[10px]">{row.statusCode ?? 'ERR'}</td>
+                            <td className="p-2.5 font-mono text-[10px]">{row.latencyMs ?? 0}ms</td>
+                            <td className="p-2.5">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                row.outcome === 'success' || row.outcome === 'health_ok'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : row.outcome === 'auth_error'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}>
+                                {row.outcome}
+                              </span>
+                            </td>
+                            <td className="p-2.5 font-mono text-[10px] text-slate-600 max-w-xs truncate" title={row.detail}>
+                              {row.detail}
+                            </td>
+                          </tr>
+                        ))}
+                        {auditRows.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="p-4 text-center text-slate-400 text-xs">
+                              Click &ldquo;Probe Live /health&rdquo; or run the Sandbox Playground below to capture live API audit telemetry.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Sandbox Live Execution Lab */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -4016,7 +4369,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Live Sandbox Inference Playground
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Executes <code>/api/ml/parse-v3</code> and <code>/api/ml/embed-v1</code> against the actual runtime (reports honestly whether ONNX neural inference or fallback executed).
+                  Executes <code>/api/ml/parse-v3</code>, <code>/api/ml/embed-v1</code>, and <code>/api/ml/remote-match</code> across Local ONNX, Remote Kaggle FastAPI, and Native/Hash fallback.
                 </p>
               </div>
 
@@ -4027,36 +4380,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 shadow-xs transition shrink-0"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{isRunningMlTest ? 'Running Sandbox Inference...' : 'Run Both Models in Sandbox'}</span>
+                <span>{isRunningMlTest ? 'Running Inference...' : 'Run Parser + Embedder + Match'}</span>
               </button>
             </div>
 
             {/* Test Results Banner */}
             {mlTestResult && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-fade-in">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 animate-fade-in">
                 {/* Parser Result */}
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <strong className="text-slate-900 font-bold">Resume Parser V3 Output</strong>
+                    <strong className="text-slate-900 font-bold">Resume Parser V3</strong>
                     <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
                       mlTestResult.parseRes?.isFallback
                         ? 'text-amber-800 bg-amber-50 border-amber-200'
                         : 'text-emerald-700 bg-emerald-50 border-emerald-200'
                     }`}>
-                      {mlTestResult.parseRes?.isFallback
+                      {mlTestResult.parseRes?.executionSource === 'remote-fastapi'
+                        ? `Remote FastAPI (${mlTestResult.parseRes?.latency?.fullDocumentMs ?? 0}ms)`
+                        : mlTestResult.parseRes?.isFallback
                         ? `Fallback: ${mlTestResult.parseRes?.engineUsed || 'self'} (${mlTestResult.parseRes?.latency?.fullDocumentMs ?? 0}ms)`
                         : `${mlTestResult.parseRes?.latency?.warmInferenceMs ?? 0}ms Neural ONNX`}
                     </span>
                   </div>
                   <div className="space-y-1 text-slate-600">
-                    <div>Engine Executed: <strong className="font-mono">{mlTestResult.parseRes?.engineUsed}</strong> ({mlTestResult.parseRes?.isFallback ? 'Fallback Mode' : 'ONNX Neural'})</div>
+                    <div>Engine: <strong className="font-mono">{mlTestResult.parseRes?.engineUsed}</strong> ({mlTestResult.parseRes?.executionSource || (mlTestResult.parseRes?.isFallback ? 'Fallback' : 'ONNX')})</div>
                     {mlTestResult.parseRes?.fallbackReason && (
                       <div className="text-[10px] text-amber-700 font-mono truncate" title={mlTestResult.parseRes.fallbackReason}>
                         Reason: {mlTestResult.parseRes.fallbackReason}
                       </div>
                     )}
                     <div>Candidate: <strong>{mlTestResult.parseRes?.parsed?.fullName}</strong></div>
-                    <div>Extracted Skills: <strong>{mlTestResult.parseRes?.parsed?.extractedSkills?.technical?.join(', ') || 'None'}</strong></div>
+                    <div>Skills: <strong>{mlTestResult.parseRes?.parsed?.extractedSkills?.technical?.slice(0, 6).join(', ') || 'None'}</strong></div>
                     <div>ATS Score: <strong>{mlTestResult.parseRes?.parsed?.atsHealthScore} / 100</strong></div>
                   </div>
                 </div>
@@ -4064,21 +4419,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {/* Embedder Result */}
                 <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <strong className="text-slate-900 font-bold">Semantic MiniLM V1 Output</strong>
+                    <strong className="text-slate-900 font-bold">Semantic MiniLM V1</strong>
                     <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
                       mlTestResult.embedRes?.isNeural
                         ? 'text-blue-700 bg-blue-50 border-blue-200'
                         : 'text-amber-800 bg-amber-50 border-amber-200'
                     }`}>
-                      {mlTestResult.embedRes?.dimensions || 384}-d • {mlTestResult.embedRes?.isNeural ? 'ONNX Neural' : 'Hash Fallback'}
+                      {mlTestResult.embedRes?.dimensions || 384}-d • {mlTestResult.embedRes?.executionSource === 'remote-fastapi' ? 'Remote Neural' : mlTestResult.embedRes?.isNeural ? 'ONNX Neural' : 'Hash Fallback'}
                     </span>
                   </div>
                   <div className="space-y-1 text-slate-600">
-                    <div>Model Used: <strong className="font-mono text-[10px]">{mlTestResult.embedRes?.model}</strong></div>
+                    <div>Model: <strong className="font-mono text-[10px]">{mlTestResult.embedRes?.model}</strong></div>
                     <div>
-                      Is Neural:{' '}
+                      Source:{' '}
                       <strong className={mlTestResult.embedRes?.isNeural ? 'text-emerald-700' : 'text-amber-700'}>
-                        {mlTestResult.embedRes?.isNeural ? 'True (Real ONNX Transformer)' : 'False (Deterministic Harmonic Fallback)'}
+                        {mlTestResult.embedRes?.executionSource || (mlTestResult.embedRes?.isNeural ? 'local-onnx' : 'fallback')}
                       </strong>
                     </div>
                     {mlTestResult.embedRes?.fallbackReason && (
@@ -4088,8 +4443,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     )}
                     <div>Latency: <strong>{mlTestResult.embedRes?.latencyMs ?? 0}ms</strong></div>
                     <div className="truncate font-mono text-[10px] text-slate-400">
-                      Vector Sample: [{mlTestResult.embedRes?.embedding?.slice(0, 5)?.map((v: number) => Number(v).toFixed(4)).join(', ')}...]
+                      Vector: [{mlTestResult.embedRes?.embedding?.slice(0, 5)?.map((v: number) => Number(v).toFixed(4)).join(', ')}...]
                     </div>
+                  </div>
+                </div>
+
+                {/* Remote Match Direct Result */}
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="text-slate-900 font-bold">Remote /v1/match</strong>
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                      mlTestResult.matchRes?.remoteMatch?.ok
+                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                        : 'text-amber-800 bg-amber-50 border-amber-200'
+                    }`}>
+                      {mlTestResult.matchRes?.remoteMatch?.ok
+                        ? `Direct ${mlTestResult.matchRes?.directMatchPct ?? mlTestResult.matchRes?.remoteMatch?.matchPercentage ?? 0}%`
+                        : `Local Cosine ${mlTestResult.matchRes?.localEmbedComparison?.cosinePercent ?? 0}%`}
+                    </span>
+                  </div>
+                  <div className="space-y-1 text-slate-600">
+                    <div>
+                      Remote /v1/match:{' '}
+                      <strong className={mlTestResult.matchRes?.remoteMatch?.ok ? 'text-emerald-700' : 'text-amber-700'}>
+                        {mlTestResult.matchRes?.remoteMatch?.ok
+                          ? `${mlTestResult.matchRes.remoteMatch.matchPercentage}% (${mlTestResult.matchRes.remoteMatch.fitLabel})`
+                          : `Fallback (${mlTestResult.matchRes?.remoteMatch?.statusCode || 'NET'})`}
+                      </strong>
+                    </div>
+                    {mlTestResult.matchRes?.remoteMatch?.error && (
+                      <div className="text-[10px] text-amber-700 font-mono truncate" title={mlTestResult.matchRes.remoteMatch.error}>
+                        Reason: {mlTestResult.matchRes.remoteMatch.error}
+                      </div>
+                    )}
+                    <div>Local Cosine Baseline: <strong>{mlTestResult.matchRes?.localEmbedComparison?.cosinePercent ?? 0}%</strong></div>
+                    <div>Direct Score Used: <strong>{mlTestResult.matchRes?.directMatchPct ?? mlTestResult.matchRes?.localEmbedComparison?.cosinePercent ?? 0}%</strong></div>
+                    <div>Latency: <strong>{mlTestResult.matchRes?.remoteMatch?.latencyMs ?? 0}ms</strong></div>
                   </div>
                 </div>
               </div>

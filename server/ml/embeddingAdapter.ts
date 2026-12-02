@@ -2,6 +2,7 @@ import { MODEL_CONFIG } from './modelConfig';
 import { getEmbedderSession, filterInputsForSession, hasEmbedderOnnxWeights } from './modelRegistry';
 import { SemanticEmbedderV1Result, ModelPrecision } from './types';
 import { generateDeterministic384Vector } from '../../src/utils/clientEmbedding';
+import { callRemoteEmbed, isRemoteMlAvailableFast } from './remoteAuraClient';
 
 export async function generateSemanticMiniLMEmbedding(
   text: string,
@@ -24,6 +25,7 @@ export async function generateSemanticMiniLMEmbedding(
       precision,
       latencyMs: Date.now() - startT,
       isFallback: true,
+      executionSource: 'deterministic-hash-fallback',
       fallbackReason: 'Semantic MiniLM V1 feature flag disabled (ENABLE_SEMANTIC_MINILM_V1=false). Routed to legacy hash fallback.',
       generatedAt: new Date().toISOString()
     };
@@ -40,14 +42,55 @@ export async function generateSemanticMiniLMEmbedding(
       precision,
       latencyMs: Date.now() - startT,
       isFallback: false,
+      executionSource: 'local-onnx',
       generatedAt: new Date().toISOString()
     };
   }
 
   const safeText = cleanText.slice(0, MODEL_CONFIG.MAX_EMBEDDING_TEXT_CHARS);
 
-  // 3. Gracefully degrade without error logs when local .onnx weights have not been downloaded
+  // 3. Tier 1 Check: If local .onnx weights are absent, try Tier 2 Remote FastAPI /v1/embed -> Tier 3 Deterministic 384-d Hash
   if (!hasEmbedderOnnxWeights(precision)) {
+    const shouldTryRemote = forceEnable || isRemoteMlAvailableFast();
+
+    if (shouldTryRemote) {
+      const remoteRes = await callRemoteEmbed(safeText, {
+        modelVersion: precision,
+        bypassCooldown: forceEnable,
+        logToAudit: forceEnable,
+      });
+
+      if (remoteRes.ok && remoteRes.embedding.length === 384) {
+        return {
+          embedding: remoteRes.embedding,
+          dimensions: 384,
+          isNeural: true,
+          model: MODEL_CONFIG.EMBEDDER_MODEL_NAME,
+          version: `remote-${remoteRes.modelVersion}-${MODEL_CONFIG.EMBEDDER_VERSION}`,
+          precision,
+          latencyMs: Date.now() - startT,
+          isFallback: false,
+          executionSource: 'remote-fastapi',
+          generatedAt: new Date().toISOString(),
+        };
+      }
+
+      const hashVec = generateDeterministic384Vector(safeText);
+      return {
+        embedding: hashVec,
+        dimensions: 384,
+        isNeural: false,
+        model: 'deterministic-harmonic-hash-384',
+        version: 'v1.0-legacy-fallback',
+        precision,
+        latencyMs: Date.now() - startT,
+        isFallback: true,
+        executionSource: 'deterministic-hash-fallback',
+        fallbackReason: `Local ONNX absent & Remote FastAPI /v1/embed unavailable (${remoteRes.error || 'error'}); using deterministic 384-d harmonic fallback.`,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+
     const hashVec = generateDeterministic384Vector(safeText);
     return {
       embedding: hashVec,
@@ -58,7 +101,8 @@ export async function generateSemanticMiniLMEmbedding(
       precision,
       latencyMs: Date.now() - startT,
       isFallback: true,
-      fallbackReason: 'Local Semantic MiniLM ONNX binary not bundled on server; using deterministic 384-d harmonic fallback.',
+      executionSource: 'deterministic-hash-fallback',
+      fallbackReason: 'Local Semantic MiniLM ONNX binary not bundled on server (Remote FastAPI skipped/cooldown); using deterministic 384-d harmonic fallback.',
       generatedAt: new Date().toISOString()
     };
   }
@@ -120,6 +164,7 @@ export async function generateSemanticMiniLMEmbedding(
       precision,
       latencyMs: Date.now() - startT,
       isFallback: false,
+      executionSource: 'local-onnx',
       generatedAt: new Date().toISOString()
     };
   } catch (err: any) {
@@ -134,6 +179,7 @@ export async function generateSemanticMiniLMEmbedding(
       precision,
       latencyMs: Date.now() - startT,
       isFallback: true,
+      executionSource: 'deterministic-hash-fallback',
       fallbackReason: `Semantic MiniLM V1 exception: ${err?.message || 'Inference error'}. Degraded to legacy hash vectorizer.`,
       generatedAt: new Date().toISOString()
     };
