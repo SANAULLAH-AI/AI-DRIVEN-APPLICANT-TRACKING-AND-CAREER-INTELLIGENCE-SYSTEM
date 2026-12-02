@@ -329,6 +329,13 @@ const UserSchema = new mongoose.Schema({
   studentProfile: { type: mongoose.Schema.Types.Mixed },
   recruiterProfile: { type: mongoose.Schema.Types.Mixed },
   institutionProfile: { type: mongoose.Schema.Types.Mixed },
+  // Unified MongoDB Atlas Vector Search fields (populated for student profiles/resumes)
+  embedding: { type: [Number], default: undefined },
+  vectorEmbedding: { type: [Number], default: undefined },
+  skillsEmbedding: { type: [Number], default: undefined },
+  vectorModel: { type: String },
+  embeddingModelVersion: { type: String },
+  vectorDimensions: { type: Number },
 }, { timestamps: true });
 
 UserSchema.index({ tenantId: 1, email: 1 });
@@ -393,7 +400,7 @@ export const AuditLogModel = mongoose.models.AuditLog || mongoose.model('AuditLo
 export const CandidateNoteModel = mongoose.models.CandidateNote || mongoose.model('CandidateNote', CandidateNoteSchema);
 export const NotificationModel = mongoose.models.Notification || mongoose.model('Notification', NotificationSchema);
 
-// MongoDB Atlas Vector Search JSON Index Definition
+// MongoDB Atlas Vector Search JSON Index Definition (Candidates & Resumes)
 export const ATLAS_CANDIDATE_VECTOR_INDEX_SPEC = {
   name: "candidate_vector_index",
   type: "vectorSearch",
@@ -421,7 +428,49 @@ export const ATLAS_CANDIDATE_VECTOR_INDEX_SPEC = {
       },
       {
         type: "filter",
+        path: "workStatus"
+      },
+      {
+        type: "filter",
         path: "title"
+      }
+    ]
+  }
+};
+
+// MongoDB Atlas Vector Search JSON Index Definition (Jobs)
+export const ATLAS_JOB_VECTOR_INDEX_SPEC = {
+  name: "job_vector_index",
+  type: "vectorSearch",
+  definition: {
+    fields: [
+      {
+        type: "vector",
+        path: "embedding",
+        numDimensions: 384,
+        similarity: "cosine"
+      },
+      {
+        type: "vector",
+        path: "skillsEmbedding",
+        numDimensions: 384,
+        similarity: "cosine"
+      },
+      {
+        type: "filter",
+        path: "status"
+      },
+      {
+        type: "filter",
+        path: "experienceLevel"
+      },
+      {
+        type: "filter",
+        path: "minExperienceYears"
+      },
+      {
+        type: "filter",
+        path: "locationType"
       }
     ]
   }

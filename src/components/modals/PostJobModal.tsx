@@ -209,9 +209,11 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
     // Noise-Free Vector Split: Exclusively vectorize Field 1 (Clean Tech Spec) on the client side
     const field1CleanText = `${title}. Stack: ${requiredSkills.join(', ')}. Must-Have: ${mustHaveSkills.join(', ')}. Department: ${department}. Level: ${experienceLevel}. Summary: ${finalDescription}`;
     let vectorEmbedding: number[] = [];
+    let vectorModel = 'deterministic-harmonic-hash-384';
     try {
       const embResult = await generateClientEmbedding(field1CleanText);
       vectorEmbedding = embResult.vector;
+      vectorModel = embResult.model;
     } catch (embErr) {
       console.warn('Vector embedding generated via fallback', embErr);
     }
@@ -239,7 +241,8 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
         expiryDays,
         expiresAt: computedExpiresAt,
         vectorEmbedding: vectorEmbedding.length > 0 ? vectorEmbedding : jobToEdit.vectorEmbedding,
-      };
+        ...(vectorEmbedding.length > 0 ? { vectorModel } : {}),
+      } as Job;
       onJobUpdated(updated);
     } else {
       const newJob: Job = {
@@ -270,7 +273,8 @@ export const PostJobModal: React.FC<PostJobModalProps> = ({
         expiresAt: computedExpiresAt,
         status: 'Active',
         vectorEmbedding,
-      };
+        ...(vectorEmbedding.length > 0 ? { vectorModel } : {}),
+      } as Job;
       onJobCreated(newJob);
     }
     setIsGeneratingEmbedding(false);

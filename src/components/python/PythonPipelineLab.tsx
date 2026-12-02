@@ -86,11 +86,15 @@ Certifications:
 
   // MongoDB Atlas Vector Search state
   const [atlasQuery, setAtlasQuery] = useState("Full-Stack React, Node.js and TypeScript Engineer");
-  const [atlasLimit, setAtlasLimit] = useState(5);
-  const [atlasExpFilter, setAtlasExpFilter] = useState(2);
+  const [atlasTarget, setAtlasTarget] = useState<'candidates' | 'jobs'>('candidates');
+  const [atlasVectorPath, setAtlasVectorPath] = useState<'embedding' | 'skillsEmbedding'>('embedding');
+  const [atlasLimit, setAtlasLimit] = useState(6);
+  const [atlasExpFilter, setAtlasExpFilter] = useState(0);
   const [atlasSearching, setAtlasSearching] = useState(false);
   const [atlasResult, setAtlasResult] = useState<any>(null);
   const [atlasIndexSpec, setAtlasIndexSpec] = useState<any>(null);
+  const [atlasVectorStats, setAtlasVectorStats] = useState<any>(null);
+  const [syncingAtlasVectors, setSyncingAtlasVectors] = useState(false);
   const [copiedIndexSpec, setCopiedIndexSpec] = useState(false);
 
   // Fetch status on load
@@ -100,6 +104,7 @@ Certifications:
     fetchAblations();
     fetchModelSpecs();
     fetchAtlasIndexSpec();
+    fetchAtlasVectorStatus();
   }, []);
 
   const fetchAtlasIndexSpec = async () => {
@@ -112,19 +117,53 @@ Certifications:
     }
   };
 
+  const fetchAtlasVectorStatus = async () => {
+    try {
+      const res = await fetch('/api/vector-search/status', { cache: 'no-store' });
+      const data = await res.json();
+      if (data?.success) setAtlasVectorStats(data);
+    } catch (e) {
+      console.error('Atlas status error:', e);
+    }
+  };
+
+  const handleSyncAtlasVectors = async () => {
+    setSyncingAtlasVectors(true);
+    try {
+      const res = await fetch('/api/vector-search/sync-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ensureIndexes: true }),
+      });
+      const data = await res.json();
+      if (data?.health) setAtlasVectorStats(data.health);
+      await fetchAtlasIndexSpec();
+    } catch (e) {
+      console.error('Atlas vector sync error:', e);
+    } finally {
+      setSyncingAtlasVectors(false);
+    }
+  };
+
   const handleRunAtlasVectorSearch = async () => {
     setAtlasSearching(true);
     try {
-      const res = await fetch('/api/vector-search/match-candidates', {
+      const endpoint =
+        atlasTarget === 'jobs'
+          ? '/api/vector-search/match-jobs'
+          : '/api/vector-search/match-candidates';
+      const payload: Record<string, any> = {
+        queryText: atlasQuery,
+        limit: atlasLimit,
+        vectorPath: atlasVectorPath,
+      };
+      if (atlasTarget === 'candidates' && atlasExpFilter > 0) {
+        payload.filter = { totalExperienceYears: { $gte: atlasExpFilter } };
+      }
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          queryText: atlasQuery,
-          limit: atlasLimit,
-          filter: {
-            totalExperienceYears: { $gte: atlasExpFilter }
-          }
-        })
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       setAtlasResult(data);
@@ -1379,12 +1418,51 @@ Education:
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 bg-slate-950/80 px-3.5 py-2 rounded-xl border border-emerald-500/30 text-xs">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                  <span className="text-slate-400">Cluster Index:</span>
-                  <strong className="text-emerald-400 font-mono">candidate_vector_index</strong>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2 bg-slate-950/80 px-3.5 py-2 rounded-xl border border-emerald-500/30 text-xs">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                    <span className="text-slate-400">Indexes:</span>
+                    <strong className="text-emerald-400 font-mono">
+                      {atlasTarget === 'jobs' ? 'job_vector_index' : 'candidate_vector_index'}
+                    </strong>
+                    <span className="text-slate-500">
+                      ({atlasTarget === 'jobs'
+                        ? (atlasVectorStats?.indexes?.jobsIndex?.status || 'ACTIVE')
+                        : (atlasVectorStats?.indexes?.candidatesIndex?.status || 'ACTIVE')})
+                    </span>
+                  </div>
+                  <button
+                    onClick={handleSyncAtlasVectors}
+                    disabled={syncingAtlasVectors}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingAtlasVectors ? 'animate-spin' : ''}`} />
+                    {syncingAtlasVectors ? 'Syncing...' : 'Sync & Provision Indexes'}
+                  </button>
                 </div>
               </div>
+              {atlasVectorStats?.coverage && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4 pt-4 border-t border-slate-800/80 text-xs">
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2 flex items-center justify-between">
+                    <span className="text-slate-400">Jobs Embedded:</span>
+                    <strong className="font-mono text-emerald-400">
+                      {atlasVectorStats.coverage.jobs.withEmbedding}/{atlasVectorStats.coverage.jobs.total} ({atlasVectorStats.coverage.jobs.pct}%)
+                    </strong>
+                  </div>
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2 flex items-center justify-between">
+                    <span className="text-slate-400">Candidates/Resumes:</span>
+                    <strong className="font-mono text-indigo-400">
+                      {atlasVectorStats.coverage.candidates.withEmbedding}/{atlasVectorStats.coverage.candidates.total} ({atlasVectorStats.coverage.candidates.pct}%)
+                    </strong>
+                  </div>
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2 flex items-center justify-between">
+                    <span className="text-slate-400">Student Profiles:</span>
+                    <strong className="font-mono text-violet-400">
+                      {atlasVectorStats.coverage.students.withEmbedding}/{atlasVectorStats.coverage.students.total} ({atlasVectorStats.coverage.students.pct}%)
+                    </strong>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* SECTION 1: INTERACTIVE LIVE ATLAS VECTOR SEARCH RUNNER */}
@@ -1425,10 +1503,10 @@ Education:
               </div>
 
               {/* Search Inputs */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
-                <div className="md:col-span-8 space-y-1.5">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-5 space-y-1.5">
                   <label className="text-xs font-semibold text-slate-300">
-                    Job Description / Target Competency Query Vector Text:
+                    Semantic Query Text (Role, Skills, or Resume Summary):
                   </label>
                   <input
                     type="text"
@@ -1440,19 +1518,44 @@ Education:
                 </div>
 
                 <div className="md:col-span-2 space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300">Collection Target:</label>
+                  <select
+                    value={atlasTarget}
+                    onChange={(e) => setAtlasTarget(e.target.value as 'candidates' | 'jobs')}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="candidates">Candidates Pool</option>
+                    <option value="jobs">Active Jobs</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-2 space-y-1.5">
+                  <label className="text-xs font-semibold text-slate-300">Vector Path:</label>
+                  <select
+                    value={atlasVectorPath}
+                    onChange={(e) => setAtlasVectorPath(e.target.value as 'embedding' | 'skillsEmbedding')}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="embedding">embedding (Full)</option>
+                    <option value="skillsEmbedding">skillsEmbedding</option>
+                  </select>
+                </div>
+
+                <div className="md:col-span-1 space-y-1.5">
                   <label className="text-xs font-semibold text-slate-300">
-                    Min Experience:
+                    Min Exp:
                   </label>
                   <select
                     value={atlasExpFilter}
                     onChange={(e) => setAtlasExpFilter(Number(e.target.value))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                    disabled={atlasTarget === 'jobs'}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500 disabled:opacity-40"
                   >
-                    <option value={0}>Any Experience</option>
-                    <option value={1}>1+ Years</option>
-                    <option value={2}>2+ Years (Standard)</option>
-                    <option value={3}>3+ Years (Mid-Senior)</option>
-                    <option value={5}>5+ Years (Lead)</option>
+                    <option value={0}>Any</option>
+                    <option value={1}>1+y</option>
+                    <option value={2}>2+y</option>
+                    <option value={3}>3+y</option>
+                    <option value={5}>5+y</option>
                   </select>
                 </div>
 
@@ -1497,62 +1600,69 @@ Education:
                     )}
                   </div>
 
-                  {/* Candidates Ranked Cards */}
+                  {/* Candidates or Jobs Ranked Cards */}
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {atlasResult.candidates?.map((cand: any, idx: number) => (
-                      <div
-                        key={cand.id || idx}
-                        className="bg-slate-950 border border-slate-800 hover:border-emerald-500/50 rounded-xl p-4 space-y-2.5 transition shadow-sm"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="w-5 h-5 rounded-full bg-slate-800 text-slate-300 text-[10px] font-bold flex items-center justify-center">
-                                #{idx + 1}
-                              </span>
-                              <h4 className="text-sm font-bold text-white">
-                                {cand.fullName || 'Candidate Profile'}
-                              </h4>
+                    {(atlasResult.candidates || atlasResult.jobs || []).map((item: any, idx: number) => {
+                      const tags = item.skills || item.requiredSkills || [];
+                      return (
+                        <div
+                          key={item.id || idx}
+                          className="bg-slate-950 border border-slate-800 hover:border-emerald-500/50 rounded-xl p-4 space-y-2.5 transition shadow-sm"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="w-5 h-5 rounded-full bg-slate-800 text-slate-300 text-[10px] font-bold flex items-center justify-center">
+                                  #{idx + 1}
+                                </span>
+                                <h4 className="text-sm font-bold text-white">
+                                  {item.fullName || item.title || 'Record'}
+                                </h4>
+                              </div>
+                              <p className="text-xs text-slate-400 ml-6">
+                                {item.companyName ? `${item.companyName} • ${item.locationType || item.location}` : (item.title || 'Software Engineer')}
+                              </p>
                             </div>
-                            <p className="text-xs text-slate-400 ml-6">
-                              {cand.title || 'Software Engineer'}
-                            </p>
+
+                            <div className="text-right">
+                              <div className="text-sm font-bold font-mono text-emerald-400">
+                                {((item.score ?? item.vectorScore ?? 0) * 100).toFixed(1)}%
+                              </div>
+                              <span className="text-[10px] text-slate-500 uppercase tracking-wider">
+                                Match Score
+                              </span>
+                            </div>
                           </div>
 
-                          <div className="text-right">
-                            <div className="text-sm font-bold font-mono text-emerald-400">
-                              {((cand.vectorScore || cand.score || 0.85) * 100).toFixed(1)}%
+                          {tags.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-1">
+                              {tags.slice(0, 4).map((s: string, sIdx: number) => (
+                                <span
+                                  key={sIdx}
+                                  className="px-1.5 py-0.5 bg-slate-900 border border-slate-800 text-slate-300 text-[10px] rounded"
+                                >
+                                  {s}
+                                </span>
+                              ))}
+                              {tags.length > 4 && (
+                                <span className="text-[10px] text-slate-500 self-center">
+                                  +{tags.length - 4} more
+                                </span>
+                              )}
                             </div>
-                            <span className="text-[10px] text-slate-500 uppercase tracking-wider">
-                              Cosine Similarity
-                            </span>
-                          </div>
-                        </div>
+                          )}
 
-                        {cand.skills && cand.skills.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-1">
-                            {cand.skills.slice(0, 4).map((s: string, sIdx: number) => (
-                              <span
-                                key={sIdx}
-                                className="px-1.5 py-0.5 bg-slate-900 border border-slate-800 text-slate-300 text-[10px] rounded"
-                              >
-                                {s}
-                              </span>
-                            ))}
-                            {cand.skills.length > 4 && (
-                              <span className="text-[10px] text-slate-500 self-center">
-                                +{cand.skills.length - 4} more
-                              </span>
+                          <div className="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-900">
+                            {item.atsHealthScore ? (
+                              <span>ATS Health: <strong className="text-indigo-400">{item.atsHealthScore}/100</strong></span>
+                            ) : (
+                              <span>Level: <strong className="text-indigo-400">{item.experienceLevel || 'Mid-level'}</strong></span>
                             )}
+                            <span>Exp: <strong className="text-slate-300">{item.totalExperienceYears ?? item.minExperienceYears ?? 0} yrs</strong></span>
                           </div>
-                        )}
-
-                        <div className="flex items-center justify-between text-[11px] text-slate-400 pt-2 border-t border-slate-900">
-                          <span>ATS Health: <strong className="text-indigo-400">{cand.atsHealthScore || 85}/100</strong></span>
-                          <span>Exp: <strong className="text-slate-300">{cand.totalExperienceYears || '3'} yrs</strong></span>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* Live Aggregation Pipeline Code Preview */}
@@ -1607,36 +1717,54 @@ Education:
 
                 <button
                   onClick={() => {
-                    const specJson = JSON.stringify(atlasIndexSpec?.spec || {
-                      name: "candidate_vector_index",
-                      type: "vectorSearch",
-                      definition: {
-                        fields: [
-                          { type: "vector", path: "embedding", numDimensions: 384, similarity: "cosine" },
-                          { type: "vector", path: "skillsEmbedding", numDimensions: 384, similarity: "cosine" },
-                          { type: "filter", path: "status" },
-                          { type: "filter", path: "totalExperienceYears" },
-                          { type: "filter", path: "title" }
-                        ]
-                      }
-                    }, null, 2);
-                    navigator.clipboard.writeText(specJson);
+                    const activeSpec =
+                      atlasTarget === 'jobs'
+                        ? (atlasIndexSpec?.jobSpec || {
+                            name: "job_vector_index",
+                            type: "vectorSearch",
+                            definition: {
+                              fields: [
+                                { type: "vector", path: "embedding", numDimensions: 384, similarity: "cosine" },
+                                { type: "vector", path: "skillsEmbedding", numDimensions: 384, similarity: "cosine" },
+                                { type: "filter", path: "status" },
+                                { type: "filter", path: "experienceLevel" },
+                                { type: "filter", path: "minExperienceYears" },
+                                { type: "filter", path: "locationType" }
+                              ]
+                            }
+                          })
+                        : (atlasIndexSpec?.spec || {
+                            name: "candidate_vector_index",
+                            type: "vectorSearch",
+                            definition: {
+                              fields: [
+                                { type: "vector", path: "embedding", numDimensions: 384, similarity: "cosine" },
+                                { type: "vector", path: "skillsEmbedding", numDimensions: 384, similarity: "cosine" },
+                                { type: "filter", path: "status" },
+                                { type: "filter", path: "totalExperienceYears" },
+                                { type: "filter", path: "workStatus" },
+                                { type: "filter", path: "title" }
+                              ]
+                            }
+                          });
+                    navigator.clipboard.writeText(JSON.stringify(activeSpec, null, 2));
                     setCopiedIndexSpec(true);
                     setTimeout(() => setCopiedIndexSpec(false), 2000);
                   }}
                   className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition shadow-sm"
                 >
                   {copiedIndexSpec ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedIndexSpec ? 'Copied to Clipboard!' : 'Copy Atlas Index JSON'}
+                  {copiedIndexSpec ? 'Copied to Clipboard!' : `Copy ${atlasTarget === 'jobs' ? 'job_vector_index' : 'candidate_vector_index'} JSON`}
                 </button>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <div className="lg:col-span-7 bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs text-slate-300 overflow-x-auto leading-relaxed">
                   <pre>
-{JSON.stringify(atlasIndexSpec?.spec || {
-  name: "candidate_vector_index",
-  type: "vectorSearch",
+{JSON.stringify(
+  atlasTarget === 'jobs'
+    ? (atlasIndexSpec?.jobSpec || { name: "job_vector_index", type: "vectorSearch" })
+    : (atlasIndexSpec?.spec || { name: "candidate_vector_index", type: "vectorSearch",
   definition: {
     fields: [
       {
@@ -1665,7 +1793,7 @@ Education:
       }
     ]
   }
-}, null, 2)}
+}), null, 2)}
                   </pre>
                 </div>
 

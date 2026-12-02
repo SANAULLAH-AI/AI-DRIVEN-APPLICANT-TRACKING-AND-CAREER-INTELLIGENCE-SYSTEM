@@ -1,5 +1,5 @@
 import { MODEL_CONFIG } from './modelConfig';
-import { getEmbedderSession, filterInputsForSession } from './modelRegistry';
+import { getEmbedderSession, filterInputsForSession, hasEmbedderOnnxWeights } from './modelRegistry';
 import { SemanticEmbedderV1Result, ModelPrecision } from './types';
 import { generateDeterministic384Vector } from '../../src/utils/clientEmbedding';
 
@@ -45,6 +45,23 @@ export async function generateSemanticMiniLMEmbedding(
   }
 
   const safeText = cleanText.slice(0, MODEL_CONFIG.MAX_EMBEDDING_TEXT_CHARS);
+
+  // 3. Gracefully degrade without error logs when local .onnx weights have not been downloaded
+  if (!hasEmbedderOnnxWeights(precision)) {
+    const hashVec = generateDeterministic384Vector(safeText);
+    return {
+      embedding: hashVec,
+      dimensions: 384,
+      isNeural: false,
+      model: 'deterministic-harmonic-hash-384',
+      version: 'v1.0-legacy-fallback',
+      precision,
+      latencyMs: Date.now() - startT,
+      isFallback: true,
+      fallbackReason: 'Local Semantic MiniLM ONNX binary not bundled on server; using deterministic 384-d harmonic fallback.',
+      generatedAt: new Date().toISOString()
+    };
+  }
 
   try {
     const sessionState = await getEmbedderSession(precision);

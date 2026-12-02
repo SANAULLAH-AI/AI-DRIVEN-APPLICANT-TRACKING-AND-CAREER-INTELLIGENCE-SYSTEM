@@ -375,8 +375,13 @@ export function calculateInstantSkillGap(
     const jobModelStr = (job as any).vectorModel || '';
     const candModelStr = resume?.vectorModel || studentProfile?.vectorModel || '';
 
-    const jobIsNeural = jobModelStr.includes('Xenova/');
-    const candIsNeural = candModelStr.includes('Xenova/');
+    const isNeuralTag = (m: string) => {
+      const lower = m.toLowerCase();
+      return lower.includes('xenova/') || lower.includes('minilm') || lower.includes('sentence-transformers/');
+    };
+
+    const jobIsNeural = isNeuralTag(jobModelStr);
+    const candIsNeural = isNeuralTag(candModelStr);
 
     const jobMeta = {
       model: jobModelStr,

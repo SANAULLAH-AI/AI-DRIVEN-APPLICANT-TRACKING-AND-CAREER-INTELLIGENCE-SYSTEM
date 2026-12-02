@@ -30,10 +30,32 @@ let embedderInitPromise: Promise<LoadedEmbedderState> | null = null;
 let parserLastError: string | null = null;
 let embedderLastError: string | null = null;
 
+export function hasParserOnnxWeights(precisionOverride?: ModelPrecision): boolean {
+  const precision = precisionOverride || MODEL_CONFIG.PARSER_PRECISION;
+  const fileKey = precision === 'int8' ? 'onnx/model_quantized.onnx' : 'onnx/model.onnx';
+  return (
+    fs.existsSync(path.join(MODEL_CONFIG.PARSER_DIR, fileKey)) &&
+    fs.existsSync(path.join(MODEL_CONFIG.PARSER_DIR, 'tokenizer.json'))
+  );
+}
+
+export function hasEmbedderOnnxWeights(precisionOverride?: ModelPrecision): boolean {
+  const precision = precisionOverride || MODEL_CONFIG.EMBEDDER_PRECISION;
+  const fileKey = precision === 'int8' ? 'onnx/model_quantized.onnx' : 'onnx/model.onnx';
+  return (
+    fs.existsSync(path.join(MODEL_CONFIG.EMBEDDER_DIR, fileKey)) &&
+    fs.existsSync(path.join(MODEL_CONFIG.EMBEDDER_DIR, 'tokenizer.json'))
+  );
+}
+
 export async function getParserSession(precisionOverride?: ModelPrecision): Promise<LoadedParserState> {
   const precision = precisionOverride || MODEL_CONFIG.PARSER_PRECISION;
   if (parserState && parserState.precision === precision) {
     return parserState;
+  }
+  if (!hasParserOnnxWeights(precision)) {
+    const fileKey = precision === 'int8' ? 'onnx/model_quantized.onnx' : 'onnx/model.onnx';
+    throw new Error(`ONNX weights not present locally at models/resume-parser-v3/${fileKey}`);
   }
   if (parserInitPromise) {
     return parserInitPromise;
@@ -76,7 +98,7 @@ export async function getParserSession(precisionOverride?: ModelPrecision): Prom
       return parserState;
     } catch (err: any) {
       parserLastError = err?.message || String(err);
-      console.error('[MiniLM-V3 Registry] Error loading Parser:', err);
+      console.warn('[MiniLM-V3 Registry] Parser unavailable, using Native fallback:', parserLastError);
       parserInitPromise = null;
       throw err;
     }
@@ -89,6 +111,10 @@ export async function getEmbedderSession(precisionOverride?: ModelPrecision): Pr
   const precision = precisionOverride || MODEL_CONFIG.EMBEDDER_PRECISION;
   if (embedderState && embedderState.precision === precision) {
     return embedderState;
+  }
+  if (!hasEmbedderOnnxWeights(precision)) {
+    const fileKey = precision === 'int8' ? 'onnx/model_quantized.onnx' : 'onnx/model.onnx';
+    throw new Error(`ONNX weights not present locally at models/semantic-minilm-v1/${fileKey}`);
   }
   if (embedderInitPromise) {
     return embedderInitPromise;
@@ -126,7 +152,7 @@ export async function getEmbedderSession(precisionOverride?: ModelPrecision): Pr
       return embedderState;
     } catch (err: any) {
       embedderLastError = err?.message || String(err);
-      console.error('[Semantic-MiniLM-V1 Registry] Error loading Embedder:', err);
+      console.warn('[Semantic-MiniLM-V1 Registry] Embedder unavailable, using harmonic fallback:', embedderLastError);
       embedderInitPromise = null;
       throw err;
     }

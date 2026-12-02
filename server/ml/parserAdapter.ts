@@ -1,5 +1,5 @@
 import { MODEL_CONFIG } from './modelConfig';
-import { getParserSession, filterInputsForSession } from './modelRegistry';
+import { getParserSession, filterInputsForSession, hasParserOnnxWeights } from './modelRegistry';
 import { decodeBioSpans, deduplicateSpans, assembleParsedResumeFromSpans } from './bioDecoder';
 import { ResumeParserV3Result, ExtractedBioSpan, LatencyBreakdown, ModelPrecision } from './types';
 import { parseSelfEngine } from '../resumeEngine';
@@ -58,6 +58,27 @@ export async function parseWithMiniLMV3(
 
   // Bound text length for memory security
   const safeText = cleanText.slice(0, MODEL_CONFIG.MAX_RESUME_TEXT_CHARS);
+
+  // 3. Gracefully degrade without error logs when local .onnx weights are not present
+  if (!hasParserOnnxWeights(precision)) {
+    const fallbackRes = parseSelfEngine(safeText, fileName);
+    return {
+      parsed: fallbackRes,
+      rawSpans: [],
+      engineUsed: 'self',
+      requestedEngine: 'minilm-v3',
+      isFallback: true,
+      fallbackReason: 'Local MiniLM V3 ONNX weights not bundled on server; executed Native NLP fallback.',
+      precision,
+      latency: {
+        tokenizationMs: 0,
+        warmInferenceMs: 0,
+        postProcessingMs: 0,
+        fullDocumentMs: Date.now() - startFull
+      },
+      modelVersion: MODEL_CONFIG.PARSER_VERSION
+    };
+  }
 
   try {
     const sessionState = await getParserSession(precision);

@@ -246,6 +246,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [dbCollectionStats, setDbCollectionStats] = useState<any>(null);
   const [isVacuuming, setIsVacuuming] = useState(false);
 
+  // MongoDB Atlas Vector Search Inspector State
+  const [vectorStats, setVectorStats] = useState<any>(null);
+  const [loadingVectorStats, setLoadingVectorStats] = useState(false);
+  const [syncingVectors, setSyncingVectors] = useState(false);
+  const [provisioningIndexes, setProvisioningIndexes] = useState(false);
+  const [vectorTestTarget, setVectorTestTarget] = useState<'candidates' | 'jobs'>('candidates');
+  const [vectorTestPath, setVectorTestPath] = useState<'embedding' | 'skillsEmbedding'>('embedding');
+  const [vectorTestQuery, setVectorTestQuery] = useState('Senior Full-Stack React TypeScript Node.js MongoDB Engineer');
+  const [vectorTestResults, setVectorTestResults] = useState<any>(null);
+  const [runningVectorTest, setRunningVectorTest] = useState(false);
+
   // Audit Log State
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
@@ -289,6 +300,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
     } catch (e) {
       console.warn('Fallback db stats');
+    }
+  };
+
+  const fetchVectorStatus = async () => {
+    setLoadingVectorStats(true);
+    try {
+      const res = await fetch('/api/vector-search/status', { cache: 'no-store' });
+      const data = await res.json();
+      if (data?.success) {
+        setVectorStats(data);
+        if (typeof data.mongodbAtlasConnected === 'boolean') {
+          setMongoHealthy(data.mongodbAtlasConnected);
+        }
+      }
+    } catch (e) {
+      console.warn('Vector stats fetch note:', e);
+    } finally {
+      setLoadingVectorStats(false);
+    }
+  };
+
+  const handleEnsureVectorIndexes = async () => {
+    setProvisioningIndexes(true);
+    try {
+      const res = await fetch('/api/vector-search/ensure-indexes', { method: 'POST' });
+      const data = await res.json();
+      if (data.created?.length > 0) {
+        onShowToast(`Atlas Vector Indexes created: ${data.created.join(', ')}`);
+      } else if (data.alreadyExists?.length > 0) {
+        onShowToast(`Atlas Vector Indexes verified: ${data.alreadyExists.join(', ')}`);
+      } else if (data.errors?.length > 0) {
+        onShowToast(`Index notice: ${data.errors[0]}`);
+      }
+      await fetchVectorStatus();
+    } catch (err: any) {
+      onShowToast('Failed to verify Atlas vector indexes: ' + (err?.message || err));
+    } finally {
+      setProvisioningIndexes(false);
+    }
+  };
+
+  const handleSyncAllVectors = async () => {
+    setSyncingVectors(true);
+    try {
+      const res = await fetch('/api/vector-search/sync-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ensureIndexes: true }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        if (data.health) setVectorStats(data.health);
+        onShowToast(data.message || 'All MongoDB Atlas embeddings synchronized!');
+        if (onRefreshPlatformData) await onRefreshPlatformData();
+      } else {
+        onShowToast(data?.error || 'Vector sync notice');
+      }
+    } catch (err: any) {
+      onShowToast('Vector sync error: ' + (err?.message || err));
+    } finally {
+      setSyncingVectors(false);
+    }
+  };
+
+  const handleRunAdminVectorTest = async () => {
+    setRunningVectorTest(true);
+    try {
+      const endpoint =
+        vectorTestTarget === 'jobs'
+          ? '/api/vector-search/match-jobs'
+          : '/api/vector-search/match-candidates';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          queryText: vectorTestQuery,
+          limit: 6,
+          vectorPath: vectorTestPath,
+        }),
+      });
+      const data = await res.json();
+      setVectorTestResults(data);
+    } catch (err: any) {
+      onShowToast('Vector search test error: ' + (err?.message || err));
+    } finally {
+      setRunningVectorTest(false);
     }
   };
 
@@ -361,7 +458,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   useEffect(() => {
     if (activeTab === 'users') fetchDbUsers();
-    if (activeTab === 'maintenance') fetchDbStats();
+    if (activeTab === 'maintenance') {
+      fetchDbStats();
+      fetchVectorStatus();
+    }
     if (activeTab === 'audit') fetchAuditLogs();
     if (activeTab === 'ml-diagnostics') fetchMlHealth();
     if (activeTab === 'telemetry') {
@@ -2799,6 +2899,248 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="text-[10px] text-emerald-600 font-bold">● Live Log Tracker</div>
               </div>
             </div>
+          </div>
+
+          {/* MONGODB ATLAS VECTOR SEARCH & 384-D EMBEDDING SINGLE SOURCE OF TRUTH */}
+          <div className="p-6 bg-white border border-slate-200 rounded-3xl shadow-sm space-y-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-emerald-600" />
+                  MongoDB Atlas Vector Search & 384-d Embedding Store
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Single Source of Truth: Every Job, Candidate Resume, and Student Profile stores 384-d <code className="bg-slate-100 px-1 rounded">embedding</code> &amp; <code className="bg-slate-100 px-1 rounded">skillsEmbedding</code> inside MongoDB Atlas with automatic cosine fallback.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={fetchVectorStatus}
+                  disabled={loadingVectorStats}
+                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center gap-1.5 transition"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingVectorStats ? 'animate-spin' : ''}`} />
+                  <span>Refresh Status</span>
+                </button>
+                <button
+                  onClick={handleEnsureVectorIndexes}
+                  disabled={provisioningIndexes}
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition"
+                >
+                  <Layers className={`w-3.5 h-3.5 ${provisioningIndexes ? 'animate-pulse' : ''}`} />
+                  <span>{provisioningIndexes ? 'Provisioning...' : 'Verify / Create Atlas Indexes'}</span>
+                </button>
+                <button
+                  onClick={handleSyncAllVectors}
+                  disabled={syncingVectors}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-sm transition"
+                >
+                  <Zap className={`w-3.5 h-3.5 ${syncingVectors ? 'animate-spin' : ''}`} />
+                  <span>{syncingVectors ? 'Syncing Embeddings...' : 'Sync Missing 384-d Vectors'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Atlas Search Index Status Pills + Coverage Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-1">
+                <div className="text-[11px] font-bold text-slate-500 uppercase">Candidates Index</div>
+                <div className="font-mono text-xs font-bold text-slate-900">candidate_vector_index</div>
+                <div className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  vectorStats?.indexes?.candidatesIndex?.queryable
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : vectorStats?.indexes?.candidatesIndex?.exists
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}>
+                  ● {vectorStats?.indexes?.candidatesIndex?.status || 'Checking...'}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-1">
+                <div className="text-[11px] font-bold text-slate-500 uppercase">Jobs Index</div>
+                <div className="font-mono text-xs font-bold text-slate-900">job_vector_index</div>
+                <div className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  vectorStats?.indexes?.jobsIndex?.queryable
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : vectorStats?.indexes?.jobsIndex?.exists
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}>
+                  ● {vectorStats?.indexes?.jobsIndex?.status || 'Checking...'}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 space-y-1">
+                <div className="text-[11px] font-bold text-slate-500 uppercase">Jobs Vectorized</div>
+                <div className="text-xl font-bold font-mono text-slate-900">
+                  {vectorStats?.coverage?.jobs?.withEmbedding ?? 0} / {vectorStats?.coverage?.jobs?.total ?? 0}
+                </div>
+                <div className="text-[10px] text-emerald-700 font-semibold">
+                  Skills Vec: {vectorStats?.coverage?.jobs?.withSkillsEmbedding ?? 0} • {vectorStats?.coverage?.jobs?.pct ?? 0}%
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 space-y-1">
+                <div className="text-[11px] font-bold text-slate-500 uppercase">Candidates &amp; Resumes</div>
+                <div className="text-xl font-bold font-mono text-slate-900">
+                  {vectorStats?.coverage?.candidates?.withEmbedding ?? 0} / {vectorStats?.coverage?.candidates?.total ?? 0}
+                </div>
+                <div className="text-[10px] text-indigo-700 font-semibold">
+                  Skills Vec: {vectorStats?.coverage?.candidates?.withSkillsEmbedding ?? 0} • {vectorStats?.coverage?.candidates?.pct ?? 0}%
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl border border-violet-200 bg-violet-50/40 space-y-1">
+                <div className="text-[11px] font-bold text-slate-500 uppercase">Student Profiles</div>
+                <div className="text-xl font-bold font-mono text-slate-900">
+                  {vectorStats?.coverage?.students?.withEmbedding ?? 0} / {vectorStats?.coverage?.students?.total ?? 0}
+                </div>
+                <div className="text-[10px] text-violet-700 font-semibold">
+                  Skills Vec: {vectorStats?.coverage?.students?.withSkillsEmbedding ?? 0} • {vectorStats?.coverage?.students?.pct ?? 0}%
+                </div>
+              </div>
+            </div>
+
+            {/* Live Vector Search Tester */}
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <Search className="w-4 h-4 text-emerald-600" />
+                  Live Atlas $vectorSearch Verification Query
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <select
+                    value={vectorTestTarget}
+                    onChange={(e) => setVectorTestTarget(e.target.value as 'candidates' | 'jobs')}
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-semibold text-slate-700 text-xs"
+                  >
+                    <option value="candidates">Search Candidates / Resumes</option>
+                    <option value="jobs">Search Active Jobs</option>
+                  </select>
+                  <select
+                    value={vectorTestPath}
+                    onChange={(e) => setVectorTestPath(e.target.value as 'embedding' | 'skillsEmbedding')}
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-semibold text-slate-700 text-xs"
+                  >
+                    <option value="embedding">Path: embedding (Full Profile/Doc)</option>
+                    <option value="skillsEmbedding">Path: skillsEmbedding (Isolated Skills)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={vectorTestQuery}
+                  onChange={(e) => setVectorTestQuery(e.target.value)}
+                  placeholder="Enter role, resume skills, or job description query..."
+                  className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs text-slate-800 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  onClick={handleRunAdminVectorTest}
+                  disabled={runningVectorTest}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{runningVectorTest ? 'Searching...' : 'Run $vectorSearch'}</span>
+                </button>
+              </div>
+
+              {vectorTestResults && (
+                <div className="space-y-3 pt-2 border-t border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">Execution Engine:</span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono font-bold">
+                        {vectorTestResults.source}
+                      </span>
+                      <span>• Index: <strong className="font-mono">{vectorTestResults.indexName}</strong></span>
+                      <span>• Active: <strong>{vectorTestResults.atlas_index_active ? 'Atlas HNSW' : 'Cosine Fallback'}</strong></span>
+                    </div>
+                    {Array.isArray(vectorTestResults.query_vector_preview) && (
+                      <span className="font-mono text-[10px] text-slate-500">
+                        Query 384-d Head: [{vectorTestResults.query_vector_preview.slice(0, 4).map((n: number) => n.toFixed(3)).join(', ')}, ...]
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {(vectorTestResults.candidates || vectorTestResults.jobs || []).map((item: any, idx: number) => (
+                      <div key={item.id || idx} className="p-3 bg-white border border-slate-200 rounded-xl flex flex-col justify-between gap-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 truncate">
+                              #{idx + 1} {item.fullName || item.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {item.companyName || item.title || item.email}
+                            </div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[11px] font-bold shrink-0">
+                            {Math.round((item.score ?? item.vectorScore ?? 0) * 100)}%
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {(item.skills || item.requiredSkills || []).slice(0, 4).map((sk: string, si: number) => (
+                            <span key={si} className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[10px]">
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Live MongoDB Stored Embedding Samples (for Supervisor Verification) */}
+            {vectorStats?.sampleVectors && (
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-700 flex items-center justify-between">
+                  <span>Sample Stored 384-d Vectors in MongoDB Atlas (<code className="font-mono">{vectorStats.database}</code>)</span>
+                  <span className="text-[11px] font-normal text-slate-500">Ready to inspect in Atlas Collections: jobs, candidates, users</span>
+                </div>
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
+                        <th className="p-2.5">Collection</th>
+                        <th className="p-2.5">Record</th>
+                        <th className="p-2.5">Dims</th>
+                        <th className="p-2.5">Skills Vector</th>
+                        <th className="p-2.5">Vector Model</th>
+                        <th className="p-2.5">Stored embedding[0..4]</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-[11px]">
+                      {[
+                        ...(vectorStats.sampleVectors.jobs || []).map((r: any) => ({ ...r, col: 'jobs', label: r.title })),
+                        ...(vectorStats.sampleVectors.candidates || []).map((r: any) => ({ ...r, col: 'candidates', label: `${r.fullName} (${r.title})` })),
+                        ...(vectorStats.sampleVectors.students || []).map((r: any) => ({ ...r, col: 'users', label: `${r.name} (${r.email})` })),
+                      ].map((row: any, i: number) => (
+                        <tr key={`${row.col}_${row.id}_${i}`} className="hover:bg-slate-50">
+                          <td className="p-2.5 font-mono font-bold text-indigo-700">{row.col}</td>
+                          <td className="p-2.5 font-semibold text-slate-800 max-w-xs truncate">{row.label}</td>
+                          <td className="p-2.5 font-mono text-slate-700">{row.dimensions}d</td>
+                          <td className="p-2.5">
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${row.hasSkillsEmbedding ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                              {row.hasSkillsEmbedding ? '384d Stored' : 'Missing'}
+                            </span>
+                          </td>
+                          <td className="p-2.5 font-mono text-slate-600">{row.vectorModel}</td>
+                          <td className="p-2.5 font-mono text-slate-500">
+                            {row.embeddingHead?.length ? `[${row.embeddingHead.join(', ')}, ...]` : 'Pending Sync'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

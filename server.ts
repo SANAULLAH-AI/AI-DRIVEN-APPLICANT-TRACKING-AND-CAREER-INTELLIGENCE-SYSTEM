@@ -41,8 +41,26 @@ import {
   AuditLogModel,
   CandidateNoteModel,
   NotificationModel,
-  ATLAS_CANDIDATE_VECTOR_INDEX_SPEC
+  ATLAS_CANDIDATE_VECTOR_INDEX_SPEC,
+  ATLAS_JOB_VECTOR_INDEX_SPEC
 } from "./server/db";
+import {
+  generateUnifiedEmbeddingPair,
+  buildJobVectorText,
+  buildJobSkillsText,
+  buildCandidateVectorText,
+  buildCandidateSkillsText,
+  buildStudentProfileVectorText,
+  buildStudentSkillsText,
+  ensureAtlasVectorIndexes,
+  listAtlasSearchIndexes,
+  backfillMissingAtlasEmbeddings,
+  searchCandidatesWithAtlasVector,
+  searchJobsWithAtlasVector,
+  compareJobAndCandidateVectors,
+  getAtlasVectorHealthStats,
+  isValid384Vector
+} from "./server/vectorSearch";
 
 dotenv.config();
 
@@ -90,12 +108,33 @@ const isServerlessRuntime = Boolean(
 );
 
 let serverInitPromise: Promise<void> | null = null;
+let vectorBootstrapStarted = false;
 export async function ensureServerReady(): Promise<void> {
   if (!serverInitPromise) {
     serverInitPromise = (async () => {
       const connected = await connectToMongoDB();
       if (connected) {
         await hydrateCachesFromMongoDB();
+        if (!vectorBootstrapStarted) {
+          vectorBootstrapStarted = true;
+          // Non-blocking Single-Source-of-Truth Atlas vector bootstrap:
+          // 1. Provision `candidate_vector_index` & `job_vector_index` if missing
+          // 2. Backfill any missing 384-d embedding/skillsEmbedding in MongoDB Atlas
+          (async () => {
+            try {
+              await ensureAtlasVectorIndexes().catch(() => null);
+              const syncRes = await backfillMissingAtlasEmbeddings({ includePoolSync: true }).catch(() => null);
+              if (syncRes && (syncRes.jobsUpdated > 0 || syncRes.candidatesUpdated > 0 || syncRes.studentsUpdated > 0)) {
+                await hydrateCachesFromMongoDB().catch(() => {});
+                console.log(
+                  `🧠 [Atlas Vector Sync] Backfilled embeddings -> jobs: ${syncRes.jobsUpdated}, candidates: ${syncRes.candidatesUpdated}, students: ${syncRes.studentsUpdated}`
+                );
+              }
+            } catch (vecErr: any) {
+              console.warn("[Atlas Vector Sync] Non-fatal notice:", vecErr?.message || vecErr);
+            }
+          })();
+        }
       }
     })().catch((err) => {
       serverInitPromise = null;
@@ -416,6 +455,9 @@ function normalizeJobDoc(doc: any) {
   if (!obj.embedding && Array.isArray(obj.vectorEmbedding)) {
     obj.embedding = obj.vectorEmbedding;
   }
+  if (!obj.vectorDimensions && Array.isArray(obj.embedding)) {
+    obj.vectorDimensions = obj.embedding.length;
+  }
   if (!obj.locationType) obj.locationType = 'Hybrid';
   if (!obj.employmentType) obj.employmentType = obj.type || 'Full-Time';
   return obj;
@@ -435,6 +477,8 @@ function normalizeCandidateDoc(doc: any) {
   if (!obj.headline && obj.title) obj.headline = obj.title;
   if (!obj.title && obj.headline) obj.title = obj.headline;
   if (!obj.vectorEmbedding && Array.isArray(obj.embedding)) obj.vectorEmbedding = obj.embedding;
+  if (!obj.embedding && Array.isArray(obj.vectorEmbedding)) obj.embedding = obj.vectorEmbedding;
+  if (!obj.vectorDimensions && Array.isArray(obj.embedding)) obj.vectorDimensions = obj.embedding.length;
   return obj;
 }
 
@@ -583,20 +627,26 @@ app.post("/api/jobs", async (req, res) => {
       jobData.type = jobData.employmentType;
     }
 
-    // Sync vectorEmbedding <-> embedding and enforce 384 dimensions if present
+    // Sync & auto-generate complete 384-d embeddings (`embedding` + `skillsEmbedding`) for Atlas Vector Search
     const incomingVec = jobData.embedding || jobData.vectorEmbedding;
-    if (incomingVec && Array.isArray(incomingVec) && incomingVec.length > 0) {
-      if (incomingVec.length !== 384) {
-        return res.status(400).json({
-          error: `Vector dimension mismatch. Expected 384-dimensional dense vector, received ${incomingVec.length}.`
-        });
-      }
-      jobData.embedding = incomingVec;
-      jobData.vectorEmbedding = incomingVec;
-      jobData.vectorModel = jobData.vectorModel || "Xenova/all-MiniLM-L6-v2";
-      jobData.embeddingModelVersion = jobData.vectorModel.includes("hash") ? "v1.0-hash-fallback" : "v1.0-minilm-l6-quantized";
-      jobData.vectorDimensions = 384;
+    if (incomingVec && Array.isArray(incomingVec) && incomingVec.length > 0 && incomingVec.length !== 384) {
+      return res.status(400).json({
+        error: `Vector dimension mismatch. Expected 384-dimensional dense vector, received ${incomingVec.length}.`
+      });
     }
+    const vecPair = await generateUnifiedEmbeddingPair({
+      fullText: buildJobVectorText(jobData),
+      skillsText: buildJobSkillsText(jobData),
+      existingEmbedding: isValid384Vector(incomingVec) ? incomingVec : undefined,
+      existingSkillsEmbedding: isValid384Vector(jobData.skillsEmbedding) ? jobData.skillsEmbedding : undefined,
+      existingModel: jobData.vectorModel || (isValid384Vector(incomingVec) ? 'Xenova/all-MiniLM-L6-v2' : undefined),
+    });
+    jobData.embedding = vecPair.embedding;
+    jobData.vectorEmbedding = vecPair.vectorEmbedding;
+    jobData.skillsEmbedding = vecPair.skillsEmbedding;
+    jobData.vectorModel = vecPair.vectorModel;
+    jobData.embeddingModelVersion = vecPair.embeddingModelVersion;
+    jobData.vectorDimensions = 384;
     
     // Update memory cache
     const normalized = normalizeJobDoc(jobData);
@@ -622,7 +672,7 @@ app.post("/api/jobs", async (req, res) => {
   }
 });
 
-// PUT /api/jobs/:id - Update job in MongoDB Atlas with tenant ownership check
+// PUT /api/jobs/:id - Update job in MongoDB Atlas with tenant ownership check & fresh vector sync
 app.put("/api/jobs/:id", async (req, res) => {
   try {
     await ensureMongoConnected();
@@ -638,13 +688,23 @@ app.put("/api/jobs/:id", async (req, res) => {
 
     const jobData = { ...req.body, id: req.params.id };
     const incomingVec = jobData.embedding || jobData.vectorEmbedding;
-    if (incomingVec && Array.isArray(incomingVec) && incomingVec.length > 0) {
-      if (incomingVec.length !== 384) {
-        return res.status(400).json({ error: "Invalid vector dimensions. 384 dimensions strictly required." });
-      }
-      jobData.embedding = incomingVec;
-      jobData.vectorEmbedding = incomingVec;
+    if (incomingVec && Array.isArray(incomingVec) && incomingVec.length > 0 && incomingVec.length !== 384) {
+      return res.status(400).json({ error: "Invalid vector dimensions. 384 dimensions strictly required." });
     }
+    const mergedForText = { ...(existingJob || {}), ...jobData };
+    const vecPair = await generateUnifiedEmbeddingPair({
+      fullText: buildJobVectorText(mergedForText),
+      skillsText: buildJobSkillsText(mergedForText),
+      existingEmbedding: isValid384Vector(incomingVec) ? incomingVec : undefined,
+      existingSkillsEmbedding: isValid384Vector(jobData.skillsEmbedding) ? jobData.skillsEmbedding : undefined,
+      existingModel: jobData.vectorModel || (isValid384Vector(incomingVec) ? 'Xenova/all-MiniLM-L6-v2' : undefined),
+    });
+    jobData.embedding = vecPair.embedding;
+    jobData.vectorEmbedding = vecPair.vectorEmbedding;
+    jobData.skillsEmbedding = vecPair.skillsEmbedding;
+    jobData.vectorModel = vecPair.vectorModel;
+    jobData.embeddingModelVersion = vecPair.embeddingModelVersion;
+    jobData.vectorDimensions = 384;
 
     const normalized = normalizeJobDoc(jobData);
     const existingIdx = memoryJobs.findIndex((j) => j.id === req.params.id);
@@ -716,7 +776,12 @@ app.post("/api/candidates/sync-parsed", async (req, res) => {
     const isPlaceholderName = !rawParsedName || rawParsedName === 'Candidate Profile';
     const candidateName = userName || (!isPlaceholderName ? rawParsedName : (authUser ? authUser.email.split('@')[0] : 'Candidate'));
 
-    const candidateDoc = {
+    const mergedSkills = Array.from(new Set([
+      ...(parsedResume.extractedSkills?.technical || []),
+      ...(parsedResume.extractedSkills?.tools || []),
+    ]));
+
+    const candidateStub = {
       id: candidateId,
       fullName: candidateName,
       name: candidateName,
@@ -725,17 +790,29 @@ app.post("/api/candidates/sync-parsed", async (req, res) => {
       title: parsedResume.summary?.slice(0, 80) || 'Software Engineer',
       headline: parsedResume.summary?.slice(0, 80) || 'Software Engineer',
       atsHealthScore: parsedResume.atsHealthScore || 80,
-      skills: Array.from(new Set([
-        ...(parsedResume.extractedSkills?.technical || []),
-        ...(parsedResume.extractedSkills?.tools || []),
-      ])),
+      skills: mergedSkills,
       extractedSkillsCategorized: parsedResume.extractedSkills,
       parsedResume,
       resume: parsedResume,
-      embedding: parsedResume.vectorEmbedding,
-      vectorEmbedding: parsedResume.vectorEmbedding,
-      vectorModel: parsedResume.vectorModel || 'Xenova/all-MiniLM-L6-v2',
-      embeddingModelVersion: (parsedResume.vectorModel || '').includes('hash') ? 'v1.0-hash-fallback' : 'v1.0-minilm-l6-quantized',
+    };
+
+    const vecPair = await generateUnifiedEmbeddingPair({
+      fullText: buildCandidateVectorText(candidateStub),
+      skillsText: buildCandidateSkillsText(candidateStub),
+      existingEmbedding: isValid384Vector(parsedResume.vectorEmbedding) ? parsedResume.vectorEmbedding : undefined,
+      existingModel: parsedResume.vectorModel || (isValid384Vector(parsedResume.vectorEmbedding) ? 'Xenova/all-MiniLM-L6-v2' : undefined),
+    });
+
+    parsedResume.vectorEmbedding = vecPair.vectorEmbedding;
+    parsedResume.vectorModel = vecPair.vectorModel;
+
+    const candidateDoc = {
+      ...candidateStub,
+      embedding: vecPair.embedding,
+      vectorEmbedding: vecPair.vectorEmbedding,
+      skillsEmbedding: vecPair.skillsEmbedding,
+      vectorModel: vecPair.vectorModel,
+      embeddingModelVersion: vecPair.embeddingModelVersion,
       vectorDimensions: 384,
       uploadedAt: new Date().toISOString(),
     };
@@ -753,9 +830,30 @@ app.post("/api/candidates/sync-parsed", async (req, res) => {
         { $set: candidateDoc },
         { upsert: true, returnDocument: 'after' }
       );
+      // Mirror embeddings into matching UserModel record as Single Source of Truth
+      const userFilter = userId ? { id: userId } : (!isPlaceholderEmail ? { email: candidateEmail.toLowerCase() } : null);
+      if (userFilter) {
+        await (UserModel as any).findOneAndUpdate(
+          userFilter,
+          {
+            $set: {
+              embedding: vecPair.embedding,
+              vectorEmbedding: vecPair.vectorEmbedding,
+              skillsEmbedding: vecPair.skillsEmbedding,
+              vectorModel: vecPair.vectorModel,
+              embeddingModelVersion: vecPair.embeddingModelVersion,
+              vectorDimensions: 384,
+              'studentProfile.vectorEmbedding': vecPair.vectorEmbedding,
+              'studentProfile.skillsEmbedding': vecPair.skillsEmbedding,
+              'studentProfile.vectorModel': vecPair.vectorModel,
+              'studentProfile.resume': parsedResume,
+            }
+          }
+        ).catch(() => {});
+      }
     }
 
-    res.json({ success: true, message: "Candidate parsed resume synchronized", candidate: candidateDoc });
+    res.json({ success: true, message: "Candidate parsed resume & Atlas vectors synchronized", candidate: candidateDoc });
   } catch (err: any) {
     console.error("POST /api/candidates/sync-parsed error:", err?.message || err);
     res.status(500).json({ error: err.message });
@@ -838,8 +936,10 @@ app.get("/api/candidates", async (req, res) => {
         workHistory: Array.isArray(prof.workHistory) && prof.workHistory.length > 0 ? prof.workHistory : (cand.workHistory || []),
         projects: Array.isArray(prof.projects) && prof.projects.length > 0 ? prof.projects : (cand.projects || []),
         certifications: Array.isArray(prof.certifications) && prof.certifications.length > 0 ? prof.certifications : (cand.certifications || []),
-        vectorEmbedding: prof.vectorEmbedding || prof.resume?.vectorEmbedding,
-        vectorModel: prof.vectorModel || prof.resume?.vectorModel,
+        vectorEmbedding: prof.vectorEmbedding || prof.resume?.vectorEmbedding || cand.vectorEmbedding || cand.embedding,
+        embedding: prof.vectorEmbedding || prof.resume?.vectorEmbedding || cand.embedding || cand.vectorEmbedding,
+        skillsEmbedding: cand.skillsEmbedding || prof.skillsEmbedding || matchedUser.skillsEmbedding,
+        vectorModel: prof.vectorModel || prof.resume?.vectorModel || cand.vectorModel || matchedUser.vectorModel,
         experienceYears: prof.experienceYears !== undefined ? prof.experienceYears : (cand.experienceYears ?? 0),
       };
     };
@@ -974,6 +1074,22 @@ app.post("/api/candidates", async (req, res) => {
     if (!candidateData.id) {
       candidateData.id = "cand_" + Date.now();
     }
+
+    // Ensure 384-d `embedding` and `skillsEmbedding` are always generated & persisted in MongoDB Atlas
+    const candIncomingVec = candidateData.embedding || candidateData.vectorEmbedding || candidateData.parsedResume?.vectorEmbedding || candidateData.resume?.vectorEmbedding;
+    const candVecPair = await generateUnifiedEmbeddingPair({
+      fullText: buildCandidateVectorText(candidateData),
+      skillsText: buildCandidateSkillsText(candidateData),
+      existingEmbedding: isValid384Vector(candIncomingVec) ? candIncomingVec : undefined,
+      existingSkillsEmbedding: isValid384Vector(candidateData.skillsEmbedding) ? candidateData.skillsEmbedding : undefined,
+      existingModel: candidateData.vectorModel || candidateData.parsedResume?.vectorModel || (isValid384Vector(candIncomingVec) ? 'Xenova/all-MiniLM-L6-v2' : undefined),
+    });
+    candidateData.embedding = candVecPair.embedding;
+    candidateData.vectorEmbedding = candVecPair.vectorEmbedding;
+    candidateData.skillsEmbedding = candVecPair.skillsEmbedding;
+    candidateData.vectorModel = candVecPair.vectorModel;
+    candidateData.embeddingModelVersion = candVecPair.embeddingModelVersion;
+    candidateData.vectorDimensions = 384;
 
     const queryFilter = candidateData.appliedJobId
       ? { id: candidateData.id, appliedJobId: candidateData.appliedJobId }
@@ -1184,17 +1300,45 @@ app.post("/api/auth/register", async (req, res) => {
     // Bcrypt Password Hashing (12 salt rounds)
     const hashedPassword = await bcrypt.hash(password, 12);
 
-    const newUserObj = {
+    const resolvedRole = role || 'student';
+    let studentVecFields: Record<string, any> = {};
+    let enrichedStudentProfile = studentProfile;
+
+    if (resolvedRole === 'student') {
+      const vecPair = await generateUnifiedEmbeddingPair({
+        fullText: buildStudentProfileVectorText({ id: userId, name, email: cleanEmail, studentProfile: studentProfile || {} }),
+        skillsText: buildStudentSkillsText({ studentProfile: studentProfile || {} }),
+        existingEmbedding: isValid384Vector(studentProfile?.vectorEmbedding) ? studentProfile.vectorEmbedding : undefined,
+        existingModel: studentProfile?.vectorModel,
+      });
+      enrichedStudentProfile = {
+        ...(studentProfile || {}),
+        vectorEmbedding: vecPair.vectorEmbedding,
+        skillsEmbedding: vecPair.skillsEmbedding,
+        vectorModel: vecPair.vectorModel,
+      };
+      studentVecFields = {
+        embedding: vecPair.embedding,
+        vectorEmbedding: vecPair.vectorEmbedding,
+        skillsEmbedding: vecPair.skillsEmbedding,
+        vectorModel: vecPair.vectorModel,
+        embeddingModelVersion: vecPair.embeddingModelVersion,
+        vectorDimensions: 384,
+      };
+    }
+
+    const newUserObj: Record<string, any> = {
       id: userId,
       tenantId,
       name,
       email: cleanEmail,
       password: hashedPassword,
-      role: role || 'student',
+      role: resolvedRole,
       avatar: finalAvatar,
-      studentProfile,
+      studentProfile: enrichedStudentProfile,
       recruiterProfile,
       institutionProfile,
+      ...studentVecFields,
       createdAt: new Date().toISOString(),
     };
 
@@ -1202,6 +1346,32 @@ app.post("/api/auth/register", async (req, res) => {
 
     if (isMongoConnected()) {
       await (UserModel as any).create(newUserObj);
+      if (resolvedRole === 'student') {
+        const profSkills = Array.isArray(enrichedStudentProfile?.skills) ? enrichedStudentProfile.skills : [];
+        await (CandidateModel as any).findOneAndUpdate(
+          { id: userId, $or: [{ appliedJobId: { $exists: false } }, { appliedJobId: null }, { appliedJobId: '' }] },
+          {
+            $set: {
+              id: userId,
+              tenantId,
+              fullName: name,
+              name,
+              email: cleanEmail,
+              avatar: finalAvatar,
+              avatarUrl: finalAvatar,
+              title: enrichedStudentProfile?.headline || enrichedStudentProfile?.desiredRole || 'Student Candidate',
+              headline: enrichedStudentProfile?.headline || enrichedStudentProfile?.desiredRole || 'Student Candidate',
+              skills: profSkills,
+              workStatus: enrichedStudentProfile?.workStatus || 'open_to_work',
+              totalExperienceYears: Number(enrichedStudentProfile?.experienceYears) || 0,
+              experienceYears: Number(enrichedStudentProfile?.experienceYears) || 0,
+              studentProfile: enrichedStudentProfile,
+              ...studentVecFields,
+            }
+          },
+          { upsert: true }
+        ).catch(() => {});
+      }
       await (AuditLogModel as any).create({
         id: 'log_' + Date.now(),
         action: `Registered ${newUserObj.role} account`,
@@ -1383,44 +1553,44 @@ app.post("/api/auth/update-profile", async (req, res) => {
       ).catch((err: any) => console.warn("UserModel update-profile error:", err?.message));
     }
 
-    // If studentProfile is updated, also synchronize candidate record so recruiters and vector search see real-time updates
+    // If studentProfile is updated, also synchronize candidate record & Atlas vectors in UserModel + CandidateModel
     if (studentProfile) {
       const skillsArray = Array.isArray(studentProfile.skills) ? studentProfile.skills : [];
       const expYearsNum = Number(studentProfile.experienceYears) || 0;
-      
-      // Generate or preserve 384-d dense embedding vector from full updated profile
-      const profileSemanticText = [
-        name || '',
-        studentProfile.headline || '',
-        studentProfile.desiredRole || '',
-        studentProfile.location || '',
-        studentProfile.bio || '',
-        skillsArray.join(' '),
-        (studentProfile.workHistory || []).map((w: any) => `${w.role} ${w.company} ${w.description || ''} ${(w.highlights || []).join(' ')}`).join(' '),
-        (studentProfile.projects || []).map((p: any) => `${p.title} ${p.description || ''} ${(p.technologies || []).join(' ')}`).join(' '),
-        (studentProfile.education || []).map((e: any) => `${e.degree} ${e.fieldOfStudy} ${e.institution || ''}`).join(' '),
-        (studentProfile.certifications || []).map((c: any) => `${c.name} ${c.issuer || ''}`).join(' '),
-      ].filter(Boolean).join(' ');
 
-      const { generateDeterministic384Vector } = await import("./src/utils/clientEmbedding");
-      const hasClientVec = Array.isArray(studentProfile.vectorEmbedding) && studentProfile.vectorEmbedding.length === 384;
-      const candidateEmbedding = hasClientVec
-        ? studentProfile.vectorEmbedding
-        : generateDeterministic384Vector(profileSemanticText);
-      const resolvedVectorModel = hasClientVec
-        ? (studentProfile.vectorModel || 'Xenova/all-MiniLM-L6-v2')
-        : 'deterministic-harmonic-hash-384';
-      const skillsEmbedding = generateDeterministic384Vector(skillsArray.join(' '));
+      const vecPair = await generateUnifiedEmbeddingPair({
+        fullText: buildStudentProfileVectorText({ id: userId, name, email, studentProfile }),
+        skillsText: skillsArray.join(', ') || buildStudentSkillsText({ studentProfile }),
+        existingEmbedding: isValid384Vector(studentProfile.vectorEmbedding) ? studentProfile.vectorEmbedding : undefined,
+        existingSkillsEmbedding: isValid384Vector(studentProfile.skillsEmbedding) ? studentProfile.skillsEmbedding : undefined,
+        existingModel: studentProfile.vectorModel || (isValid384Vector(studentProfile.vectorEmbedding) ? 'Xenova/all-MiniLM-L6-v2' : undefined),
+      });
 
-      if (!hasClientVec) {
-        studentProfile.vectorEmbedding = candidateEmbedding;
-        studentProfile.vectorModel = resolvedVectorModel;
-      }
+      studentProfile.vectorEmbedding = vecPair.vectorEmbedding;
+      studentProfile.skillsEmbedding = vecPair.skillsEmbedding;
+      studentProfile.vectorModel = vecPair.vectorModel;
 
       let userEmail = email || memoryUsers[existingIdx]?.email;
       if (!userEmail && isMongoConnected()) {
         const dbUser: any = await (UserModel as any).findOne({ id: userId }).select("email name").lean().catch(() => null);
         if (dbUser?.email) userEmail = dbUser.email;
+      }
+
+      if (isMongoConnected()) {
+        await (UserModel as any).updateOne(
+          { id: userId },
+          {
+            $set: {
+              embedding: vecPair.embedding,
+              vectorEmbedding: vecPair.vectorEmbedding,
+              skillsEmbedding: vecPair.skillsEmbedding,
+              vectorModel: vecPair.vectorModel,
+              embeddingModelVersion: vecPair.embeddingModelVersion,
+              vectorDimensions: 384,
+              studentProfile,
+            }
+          }
+        ).catch(() => {});
       }
 
       const candidateUpdate: any = {
@@ -1440,11 +1610,11 @@ app.post("/api/auth/update-profile", async (req, res) => {
           certifications: Array.isArray(studentProfile.certifications) ? studentProfile.certifications.map((c: any) => c.name) : [],
         },
         studentProfile: studentProfile,
-        embedding: candidateEmbedding,
-        vectorEmbedding: candidateEmbedding,
-        skillsEmbedding: skillsEmbedding,
-        vectorModel: resolvedVectorModel,
-        embeddingModelVersion: hasClientVec ? 'v1.0-minilm-l6-quantized' : 'v1.0-hash-fallback',
+        embedding: vecPair.embedding,
+        vectorEmbedding: vecPair.vectorEmbedding,
+        skillsEmbedding: vecPair.skillsEmbedding,
+        vectorModel: vecPair.vectorModel,
+        embeddingModelVersion: vecPair.embeddingModelVersion,
         vectorDimensions: 384,
       };
 
@@ -1988,11 +2158,15 @@ const enrichAdminUsersList = async (rawUsers: any[]) => {
         : null;
 
     const hasVectorEmbedding = Boolean(
-      Array.isArray(primaryCand?.embedding) && primaryCand.embedding.length > 0
+      (Array.isArray(primaryCand?.embedding) && primaryCand.embedding.length === 384) ||
+      (Array.isArray(u.embedding) && u.embedding.length === 384) ||
+      (Array.isArray(u.studentProfile?.vectorEmbedding) && u.studentProfile.vectorEmbedding.length === 384)
     );
 
+    const { embedding: _dropEmb, vectorEmbedding: _dropVecEmb, skillsEmbedding: _dropSkillsEmb, ...safeUserObj } = u;
+
     return {
-      ...u,
+      ...safeUserObj,
       id: uid,
       _id: u._id ? String(u._id) : undefined,
       role: roleLower,
@@ -3457,19 +3631,25 @@ app.get("/api/python/code/file/:filename", (req, res) => {
 
 // -------------------------------------------------------------
 // MONGODB ATLAS VECTOR SEARCH INTEGRATION ENDPOINTS
-// Native $vectorSearch HNSW Cosine Traversal with Resilient Fallback
+// Single Source of Truth + Native $vectorSearch HNSW Traversal + Cosine Fallback
 // -------------------------------------------------------------
 
-// 1. Get MongoDB Atlas Vector Search JSON Index Spec (Ready to paste in Atlas UI)
-app.get("/api/vector-search/index-spec", (req, res) => {
+// 1. Get MongoDB Atlas Vector Search JSON Index Specs (Candidates + Jobs) & Live Index Readiness
+app.get("/api/vector-search/index-spec", async (req, res) => {
+  await ensureMongoConnected();
+  const liveIndexes = await listAtlasSearchIndexes();
   res.json({
     success: true,
     indexName: "candidate_vector_index",
     collection: "candidates",
-    database: "ats_parsing_db",
+    jobIndexName: "job_vector_index",
+    jobCollection: "jobs",
+    database: mongoose.connection.name || resolveMongoDbName(getMongoUri()),
     dimension: 384,
     similarity: "cosine",
     spec: ATLAS_CANDIDATE_VECTOR_INDEX_SPEC,
+    jobSpec: ATLAS_JOB_VECTOR_INDEX_SPEC,
+    liveIndexes,
     pipelineTemplate: [
       {
         $vectorSearch: {
@@ -3479,121 +3659,130 @@ app.get("/api/vector-search/index-spec", (req, res) => {
           numCandidates: 100,
           limit: 10,
           filter: {
-            status: "Active",
             totalExperienceYears: { $gte: 2 }
           }
         }
       },
       {
         $project: {
-          _id: 1,
+          _id: 0,
           id: 1,
           fullName: 1,
           title: 1,
           email: 1,
           totalExperienceYears: 1,
           atsHealthScore: 1,
-          score: { $meta: "vectorSearchScore" }
+          vectorScore: { $meta: "vectorSearchScore" }
         }
       }
     ]
   });
 });
 
-// 2. Execute MongoDB Atlas Vector Search Query
+// 2. Get Live MongoDB Atlas Vector Coverage & Health Status
+app.get("/api/vector-search/status", async (_req, res) => {
+  try {
+    const stats = await getAtlasVectorHealthStats();
+    res.json(stats);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 3. Provision / Verify Atlas Vector Search Indexes (`candidate_vector_index` & `job_vector_index`)
+app.post("/api/vector-search/ensure-indexes", async (_req, res) => {
+  try {
+    const result = await ensureAtlasVectorIndexes();
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 4. Sync / Backfill All Missing 384-d Embeddings Across Jobs, Candidates, Resumes & Student Profiles
+app.post("/api/vector-search/sync-all", async (req, res) => {
+  try {
+    const forceRegenerate = Boolean(req.body?.forceRegenerate);
+    const ensureIndexesFirst = req.body?.ensureIndexes !== false;
+    if (ensureIndexesFirst) {
+      await ensureAtlasVectorIndexes().catch(() => null);
+    }
+    const syncResult = await backfillMissingAtlasEmbeddings({ forceRegenerate, includePoolSync: true });
+    await hydrateCachesFromMongoDB().catch(() => {});
+    const health = await getAtlasVectorHealthStats();
+    res.json({
+      success: true,
+      sync: syncResult,
+      health,
+      message: `Synchronized Atlas vectors (jobs updated: ${syncResult.jobsUpdated}, candidates updated: ${syncResult.candidatesUpdated}, students updated: ${syncResult.studentsUpdated}).`
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 5. Execute MongoDB Atlas Vector Search Query Against Candidates & Resumes
 app.post("/api/vector-search/match-candidates", async (req, res) => {
   try {
-    await ensureMongoConnected();
-    const { queryText, query, jobDescription, limit, topK, filter = null } = req.body;
+    const { queryText, query, jobDescription, queryVector, queryModel, limit, topK, filter = null, vectorPath = 'embedding' } = req.body;
     const resolvedQuery = queryText || query || jobDescription || "Senior Machine Learning Engineer Python PyTorch";
     const resolvedLimit = Number(limit ?? topK) || 10;
 
-    let candidatePool = memoryCandidates;
-    if (isMongoConnected()) {
-      const dbCandidates = await (CandidateModel as any).find().lean().catch(() => null);
-      if (Array.isArray(dbCandidates) && dbCandidates.length > 0) {
-        candidatePool = dbCandidates.map(normalizeCandidateDoc);
-        memoryCandidates = candidatePool;
-      }
-    }
-
-    const seenKeys = new Set<string>();
-    const normalizedCandidates = candidatePool
-      .filter((c) => {
-        if (!c || (!c.id && !c.email && !c.fullName && !c.name)) return false;
-        const dedupeKey = c.id ? `id:${c.id}:${c.appliedJobId || ''}` : `name:${(c.email || c.fullName || c.name || '').toLowerCase()}`;
-        if (seenKeys.has(dedupeKey)) return false;
-        seenKeys.add(dedupeKey);
-        return true;
-      })
-      .map(c => {
-        const skills = (c.skills && c.skills.length > 0)
-          ? c.skills
-          : (c.parsedResume?.extractedSkills?.technical || c.studentProfile?.skills || c.extractedSkillsCategorized?.technical || []);
-        const totalExperienceYears = c.studentProfile?.experienceYears ?? c.totalExperienceYears ??
-          (c.parsedResume?.workExperience?.length ? c.parsedResume.workExperience.length * 1.5 : (c.experienceYears || 2.5));
-        return {
-          id: c.id || String(c._id || ''),
-          fullName: c.fullName || c.name || 'Candidate',
-          title: c.title || c.studentProfile?.headline || c.headline || "Software Engineer",
-          email: c.email || '',
-          atsHealthScore: c.atsHealthScore || (c.studentProfile?.skills?.length ? 90 : 80),
-          skills,
-          totalExperienceYears,
-          embedding: Array.isArray(c.embedding) && c.embedding.length === 384 ? c.embedding : undefined,
-        };
-      });
-
-    const pythonPayload = {
-      query_text: resolvedQuery,
+    const result = await searchCandidatesWithAtlasVector({
+      queryText: resolvedQuery,
+      queryVector,
+      queryModel,
       limit: resolvedLimit,
-      filter: filter,
-      candidates: normalizedCandidates
-    };
+      filter,
+      vectorPath: vectorPath === 'skillsEmbedding' ? 'skillsEmbedding' : 'embedding',
+      fallbackPool: memoryCandidates,
+    });
 
-    const mongoOk = isMongoConnected();
-    try {
-      const pythonResult = await runPythonCli("atlas_search", pythonPayload);
-      return res.json({
-        success: true,
-        ...pythonResult,
-        mongodbAtlasConnected: mongoOk,
-        atlas_connected: mongoOk || Boolean(pythonResult?.atlas_connected),
-        queryText: resolvedQuery,
-      });
-    } catch {
-      // Pure Node.js cosine + skill fallback when Python runtime is unavailable (e.g., Vercel serverless)
-      const { generateDeterministic384Vector, calculateCosineSimilarity } = await import("./src/utils/clientEmbedding");
-      const queryVec = generateDeterministic384Vector(resolvedQuery);
-      const queryTokens = new Set(resolvedQuery.toLowerCase().split(/\W+/).filter((t: string) => t.length > 1));
+    res.json({
+      ...result,
+      mongodbAtlasConnected: result.atlas_connected,
+      queryText: resolvedQuery,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
-      const ranked = normalizedCandidates
-        .map((c) => {
-          const candVec = c.embedding || generateDeterministic384Vector(`${c.title} ${c.skills.join(" ")}`);
-          const vecScore = calculateCosineSimilarity(queryVec, candVec);
-          const skillOverlap = c.skills.filter((s: string) => queryTokens.has(s.toLowerCase())).length;
-          const lexicalScore = c.skills.length > 0 ? Math.min(1, skillOverlap / Math.max(1, Math.min(5, queryTokens.size))) : 0;
-          const combined = Number((vecScore * 0.6 + lexicalScore * 0.4).toFixed(4));
-          return {
-            ...c,
-            score: combined,
-            vectorScore: vecScore,
-            lexicalScore,
-          };
-        })
-        .sort((a, b) => b.score - a.score)
-        .slice(0, resolvedLimit);
+// 6. Execute MongoDB Atlas Vector Search Query Against Active Jobs (For Student Job Discovery)
+app.post("/api/vector-search/match-jobs", async (req, res) => {
+  try {
+    const { queryText, query, candidateId, queryVector, queryModel, limit, topK, filter = null, vectorPath = 'embedding' } = req.body;
+    const resolvedLimit = Number(limit ?? topK) || 10;
 
-      return res.json({
-        success: true,
-        engine: "node-serverless-cosine-fallback",
-        mongodbAtlasConnected: mongoOk,
-        atlas_connected: mongoOk,
-        queryText: resolvedQuery,
-        total_candidates: normalizedCandidates.length,
-        results: ranked,
-      });
+    const result = await searchJobsWithAtlasVector({
+      queryText: queryText || query,
+      candidateId,
+      queryVector,
+      queryModel,
+      limit: resolvedLimit,
+      filter,
+      vectorPath: vectorPath === 'skillsEmbedding' ? 'skillsEmbedding' : 'embedding',
+      fallbackJobs: memoryJobs,
+    });
+
+    res.json({
+      ...result,
+      mongodbAtlasConnected: result.atlas_connected,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 7. Direct Vector Cosine Comparison Between a Stored Job & Stored Candidate/Student in MongoDB Atlas
+app.post("/api/vector-search/compare", async (req, res) => {
+  try {
+    const { jobId, candidateId } = req.body;
+    if (!jobId || !candidateId) {
+      return res.status(400).json({ success: false, error: "Both jobId and candidateId are required" });
     }
+    const comparison = await compareJobAndCandidateVectors({ jobId, candidateId });
+    res.json(comparison);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
